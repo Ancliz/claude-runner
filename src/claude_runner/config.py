@@ -1,0 +1,144 @@
+"""The runner's config: where it listens, the token the dispatcher sends, which folders each project
+works in, and what a session may do. Read from a YAML file (see config/runner.example.yaml); the
+token comes from the environment, so it isn't in the file."""
+
+import os
+from dataclasses import dataclass, field
+from typing import Any, cast
+
+import yaml
+
+# Read-only tools, the default for an errand
+READ_ONLY = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+# Never offered, whatever the config says, until sessions work in their own worktree (step 23)
+EDITING = ["Edit", "Write", "NotebookEdit"]
+# Taken out of the runner's environment before Claude Code starts, so a session can't use them
+# ANTHROPIC_API_KEY so Claude Code signs in as you, on the subscription, rather than billing the key
+DROP_ENV = ["CLAUDE_RUNNER_TOKEN", "ANTHROPIC_API_KEY", "HA_TOKEN", "DISPATCH_HA_TOKEN", "SUPERVISOR_TOKEN"]
+
+
+class ConfigError(ValueError):
+    """The config can't be used; the message says where."""
+
+
+@dataclass(frozen=True)
+class Config:
+    """`projects` maps a notes project to its folders, absolute: a session starts in the first, and
+    may read the rest. `default` is the folders for a request in no project, empty to refuse one."""
+    token: str
+    projects: dict[str, list[str]]
+    default: list[str] = field(default_factory=list[str])
+    host: str = "127.0.0.1"
+    port: int = 11438
+    model: str | None = None
+    allowed_tools: list[str] = field(default_factory=lambda: list(READ_ONLY))
+    disallowed_tools: list[str] = field(default_factory=list[str])
+    setting_sources: list[str] = field(default_factory=lambda: ["user", "project", "local"])
+    minutes: float = 20
+    budget_usd: float | None = None
+    concurrency: int = 2
+    drop_env: list[str] = field(default_factory=lambda: list(DROP_ENV))
+
+    def folders(self, project: str | None) -> list[str]:
+        """The folders a session for `project` works in. Raises ConfigError for one that has none."""
+        if project is None:
+            if not self.default:
+                raise ConfigError("there's no folder for a request in no project")
+            return self.default
+        if project not in self.projects:
+            raise ConfigError(f"there's no folder for the project {project}")
+        return self.projects[project]
+
+
+def strings(value: Any, where: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):  # pyright: ignore[reportUnknownVariableType]
+        raise ConfigError(f"{where} must be a list of strings")
+    return list(value)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def folders(value: Any, where: str) -> list[str]:
+    """Folders, with ~ expanded; each must be absolute and exist."""
+    out: list[str] = []
+    for folder in strings(value, where):
+        path = os.path.expanduser(folder)
+        if not os.path.isabs(path):
+            raise ConfigError(f"{where}: {folder} isn't an absolute path")
+        if not os.path.isdir(path):
+            raise ConfigError(f"{where}: {folder} isn't a folder")
+        out.append(os.path.normpath(path))
+    return out
+
+
+def parse(raw: Any, token: str) -> Config:
+    """A Config from the YAML's contents. Raises ConfigError."""
+    if not token:
+        raise ConfigError("CLAUDE_RUNNER_TOKEN isn't set: the dispatcher must send it, so it's required")
+    if not isinstance(raw, dict):
+        raise ConfigError("the config must be a mapping")
+    raw = cast(dict[str, Any], raw)
+    known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
+             "minutes", "budget_usd", "concurrency", "drop_env"}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
+    projects_raw: Any = raw.get("projects") or {}
+    if not isinstance(projects_raw, dict):
+        raise ConfigError("projects must map each project to its folders")
+    projects: dict[str, list[str]] = {}
+    for name, value in cast(dict[str, Any], projects_raw).items():
+        found = folders(value, f"projects.{name}")
+        if not found:
+            raise ConfigError(f"projects.{name} has no folders")
+        projects[str(name)] = found
+    listen_raw: Any = raw.get("listen") or {}
+    if not isinstance(listen_raw, dict):
+        raise ConfigError("listen must have host and port")
+    listen = cast(dict[str, Any], listen_raw)
+    allowed = strings(raw.get("allowed_tools", READ_ONLY), "allowed_tools")
+    editing = [tool for tool in allowed if tool.split("(")[0] in EDITING]
+    if editing:
+        raise ConfigError(f"allowed_tools: {', '.join(editing)} can't be allowed until sessions work in a worktree")
+    try:
+        minutes = float(raw.get("minutes", 20))
+        budget = raw.get("budget_usd")
+        budget = None if budget is None else float(budget)
+        concurrency = int(raw.get("concurrency", 2))
+        port = int(listen.get("port", 11438))
+    except (TypeError, ValueError) as err:
+        raise ConfigError(f"a number is wrong: {err}") from None
+    if minutes <= 0 or concurrency < 1 or (budget is not None and budget <= 0):
+        raise ConfigError("minutes and budget_usd must be above 0, and concurrency at least 1")
+    model = raw.get("model")
+    if model is not None and not isinstance(model, str):
+        raise ConfigError("model must be a model's name")
+    return Config(
+        token=token,
+        projects=projects,
+        default=folders(raw.get("default"), "default"),
+        host=str(listen.get("host", "127.0.0.1")),
+        port=port,
+        model=model,
+        allowed_tools=allowed,
+        disallowed_tools=sorted(set(strings(raw.get("disallowed_tools"), "disallowed_tools")) | set(EDITING)),
+        setting_sources=strings(raw.get("setting_sources", ["user", "project", "local"]), "setting_sources"),
+        minutes=minutes,
+        budget_usd=budget,
+        concurrency=concurrency,
+        drop_env=sorted(set(strings(raw.get("drop_env"), "drop_env")) | set(DROP_ENV))
+    )
+
+
+def load(path: str, token: str) -> Config:
+    """Read the config file. Raises ConfigError."""
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as f:
+            raw = yaml.safe_load(f)
+    except OSError as err:
+        raise ConfigError(f"cannot read {path}: {err.strerror}") from None
+    except yaml.YAMLError as err:
+        raise ConfigError(f"{path} isn't valid YAML: {err}") from None
+    return parse(raw, token)

@@ -1,0 +1,13 @@
+# Local development: conda env create -p .venv -f environment.yml
+# The dispatcher is installed from its sibling folder, for the plugin's tests
+name: claude-runner
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip
+  - pytest
+  - pip:
+      - -e .[runner]
+      - -e ../dispatcher
+      - pyright==1.1.414

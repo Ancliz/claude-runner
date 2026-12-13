@@ -1,0 +1,59 @@
+"""A fake Claude Agent SDK client, and a config, for the tests. All names are made up."""
+
+import asyncio
+from typing import Any
+
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+
+from claude_runner.config import Config
+
+TOKEN = "runner-token"
+
+
+def config(tmp_path, **changes: Any) -> Config:
+    (tmp_path / "render-box").mkdir(exist_ok=True)
+    (tmp_path / "shared").mkdir(exist_ok=True)
+    fields: dict[str, Any] = {"token": TOKEN,
+                              "projects": {"render-box": [str(tmp_path / "render-box"), str(tmp_path / "shared")]},
+                              "minutes": 1}
+    return Config(**{**fields, **changes})
+
+
+def result(text: str | None = "SAY: The disk is full.\n\nThe render box's disk is at 99%.", subtype: str = "success",
+           is_error: bool = False, session: str = "session-1") -> ResultMessage:
+    return ResultMessage(subtype=subtype, duration_ms=1200, duration_api_ms=1000, is_error=is_error, num_turns=3,
+                         session_id=session, total_cost_usd=0.02, result=text)
+
+
+class FakeClient:
+    """Records what it's given, and answers with `messages`. `hang` makes it wait forever."""
+    made: list["FakeClient"] = []
+
+    def __init__(self, options: Any, messages: list[Any] | None = None, hang: bool = False):
+        self.options = options
+        self.messages = messages if messages is not None else [
+            AssistantMessage(content=[TextBlock("Looking."), ToolUseBlock("1", "Bash", {"command": "df -h"})],
+                             model="claude-opus-5-5"),
+            result()]
+        self.hang = hang
+        self.prompts: list[str] = []
+        self.steps: list[str] = []
+        FakeClient.made.append(self)
+
+    async def connect(self) -> None:
+        self.steps.append("connect")
+
+    async def query(self, prompt: str) -> None:
+        self.prompts.append(prompt)
+
+    async def receive_response(self):
+        for message in self.messages:
+            yield message
+        if self.hang:
+            await asyncio.Event().wait()
+
+    async def interrupt(self) -> None:
+        self.steps.append("interrupt")
+
+    async def disconnect(self) -> None:
+        self.steps.append("disconnect")

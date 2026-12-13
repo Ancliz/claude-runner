@@ -1,0 +1,84 @@
+"""The runner's HTTP API, for the dispatcher's claude_code plugin. Every request but /health carries
+the shared token as a bearer token.
+
+    GET  /health   {"ok": true, "version": ...}
+    GET  /projects {"projects": [...], "default": bool}: the projects that have folders
+    POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null}
+                   streams one JSON line per event (see runner.Runner.turn), ending with "done" or
+                   {"event": "error", "message": ...}. Closing the connection stops the turn."""
+
+import hmac, json, logging
+from typing import Any
+
+from aiohttp import web
+
+from claude_runner import VERSION
+from claude_runner.config import ConfigError
+from claude_runner.runner import Runner, RunnerError
+
+log = logging.getLogger("claude_runner")
+
+RUNNER = web.AppKey("runner", Runner)
+
+
+@web.middleware
+async def token_required(request: web.Request, handler: Any) -> web.StreamResponse:
+    if request.path != "/health":
+        given = request.headers.get("Authorization", "")
+        expected = f"Bearer {request.app[RUNNER].config.token}"
+        if not hmac.compare_digest(given.encode(), expected.encode()):
+            log.warning("refused a request without the token", extra={"event": "unauthorised", "path": request.path})
+            return web.json_response({"error": "the token is missing or wrong"}, status=401)
+    return await handler(request)
+
+
+async def health(request: web.Request) -> web.Response:
+    return web.json_response({"ok": True, "version": VERSION})
+
+
+async def projects(request: web.Request) -> web.Response:
+    config = request.app[RUNNER].config
+    return web.json_response({"projects": sorted(config.projects), "default": bool(config.default)})
+
+
+def line(event: dict[str, Any]) -> bytes:
+    return (json.dumps(event) + "\n").encode()
+
+
+async def turns(request: web.Request) -> web.StreamResponse:
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "the body must be JSON"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "the body must be an object"}, status=400)
+    prompt, project, resume = body.get("prompt"), body.get("project"), body.get("resume")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if not isinstance(prompt, str) or not prompt.strip():
+        return web.json_response({"error": "prompt must be some text"}, status=400)
+    if project is not None and not isinstance(project, str):
+        return web.json_response({"error": "project must be a name or null"}, status=400)
+    if resume is not None and not isinstance(resume, str):
+        return web.json_response({"error": "resume must be a session id or null"}, status=400)
+    runner = request.app[RUNNER]
+    try:
+        runner.config.folders(project)
+    except ConfigError as err:
+        return web.json_response({"error": str(err)}, status=404)
+    response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+    await response.prepare(request)
+    try:
+        async for event in runner.turn(prompt, project, resume):
+            await response.write(line(event))
+    except (RunnerError, ConfigError) as err:
+        await response.write(line({"event": "error", "message": str(err)}))
+    await response.write_eof()
+    return response
+
+
+def make_app(runner: Runner) -> web.Application:
+    app = web.Application(middlewares=[token_required])
+    app[RUNNER] = runner
+    app.router.add_get("/health", health)
+    app.router.add_get("/projects", projects)
+    app.router.add_post("/turns", turns)
+    return app

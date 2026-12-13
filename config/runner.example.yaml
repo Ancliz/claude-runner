@@ -1,0 +1,63 @@
+# Copy to ~/.config/claude-runner/runner.yaml (or set CLAUDE_RUNNER_CONFIG). The token the dispatcher
+# sends is CLAUDE_RUNNER_TOKEN, in the environment, not here.
+
+# Where the dispatcher reaches the runner. The dispatcher runs in Docker, so this is the address its
+# container reaches the host at: the Docker bridge's (often 172.17.0.1), not 127.0.0.1
+listen:
+  host: 172.17.0.1
+  port: 11438
+
+# Each notes project Claude Code may work on, and its folders: a session starts in the first and may
+# read the others. A request in a project that isn't here is refused
+projects:
+  render-box:
+    - ~/repos/render-box
+  media-server:
+    - ~/repos/media-server
+    - ~/repos/shared-scripts
+
+# Folders for a request in no project; leave it out to refuse those
+# default:
+#   - ~/repos
+
+# Claude Code's model; leave it out for its own default
+# model: claude-opus-5-5
+
+# What a session may use without asking, in Claude Code's permission syntax. Anything else is refused
+# (there's no one to ask yet). Edit, Write and NotebookEdit can't be allowed until sessions work in
+# their own worktree
+allowed_tools:
+  - Read
+  - Grep
+  - Glob
+  - WebSearch
+  - WebFetch
+  - Bash(git log:*)
+  - Bash(git status:*)
+  - Bash(git diff:*)
+  - Bash(ls:*)
+  - Bash(df:*)
+  - Bash(du:*)
+  - Bash(journalctl:*)
+  - Bash(systemctl status:*)
+  - Bash(docker ps:*)
+
+# Never allowed, on top of the editing tools. Keep Home Assistant's host here
+disallowed_tools:
+  - Bash(curl *homeassistant.lan*)
+  - WebFetch(domain:homeassistant.lan)
+
+# Which of Claude Code's settings files apply: user (~/.claude), project and local. Allow rules in
+# them add to allowed_tools
+setting_sources: [user, project, local]
+
+# The longest one turn may take, and what it may cost (with an API key; on a subscription it's limits)
+minutes: 20
+# budget_usd: 2
+
+# Turns run at once
+concurrency: 2
+
+# Taken out of the environment before Claude Code starts, on top of CLAUDE_RUNNER_TOKEN and Home
+# Assistant's tokens
+# drop_env: [SOME_SECRET]

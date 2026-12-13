@@ -1,0 +1,108 @@
+# claude-runner
+
+Claude Code by voice, for the house's dispatcher. You hand a request over, either by saying "ask Claude
+Code why the render box is slow" or because the local model decides it needs real digging. Claude
+Code works on it in that project's folders on this machine, and its answer is spoken wherever you
+are. Ask again soon after, in the same project, and it carries on the same session.
+
+Two parts, in one repo:
+
+- **`claude_runner`**, a small service on the machine you work on, run as you (a systemd user
+  service), so Claude Code has your login, `~/.claude` and your repos. It runs sessions through the
+  Claude Agent SDK and offers them over HTTP, with a shared token.
+- **`claude_code`**, the dispatcher's plugin. It takes the request by voice, sends it to the runner,
+  and does the bookkeeping: the job, the announcement, the day's conversation log and proposed
+  decisions in the notes.
+
+## What it may do
+
+For now (step 22a), a session only reads. It can't change files: Edit, Write and NotebookEdit are
+refused whatever the config says, until sessions work in their own git worktree (step 23). What else
+it may run is `allowed_tools` in the config, in Claude Code's permission syntax; anything not
+allowed is refused, since there's no one at the keyboard to ask. Each turn has a time cap (`minutes`)
+and, with an API key, a budget (`budget_usd`).
+
+The runner takes `CLAUDE_RUNNER_TOKEN`, `ANTHROPIC_API_KEY` and Home Assistant's tokens out of its
+environment before Claude Code starts, so a session has none of them, and Claude Code signs in as you
+(on the subscription) rather than billing the API key. Keep Home Assistant's host in `disallowed_tools`. On this
+machine that's a rule, not a wall: a container would make it one.
+
+## Privacy
+
+Claude Code works with the real names, which is the point of it. So what's sent goes through the
+gateway's secrets-only mode: tokens, passwords, keys, emails, phone numbers, addresses and coordinates
+are replaced, and names go through. What's written to the notes (the conversation log and proposed
+decisions) is fully redacted, as all notes are. The runner never logs what was asked or answered,
+only the project, how long a turn took, what it cost and how it ended.
+
+## Setting it up
+
+On the machine that runs the dispatcher:
+
+```sh
+conda env create -p .venv -f environment.yml
+mkdir -p ~/.config/claude-runner
+cp config/runner.example.yaml ~/.config/claude-runner/runner.yaml   # then edit it
+printf 'CLAUDE_RUNNER_TOKEN=%s\n' "$(openssl rand -hex 32)" > ~/.config/claude-runner/env
+chmod 600 ~/.config/claude-runner/env
+cp systemd/claude-runner.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now claude-runner
+```
+
+`environment.yml` installs the dispatcher from its sibling folder too, for the plugin's tests. The
+service needs only `pip install -e '.[runner]'`.
+
+Claude Code signs in as you do at the keyboard. On a subscription its sessions share your limits;
+with an API key, set `budget_usd`.
+
+### The dispatcher
+
+The dispatcher runs in Docker, so it reaches the runner at the host's address on the Docker bridge,
+which is what `listen.host` is set to. In a `compose.override.yaml` next to the dispatcher's
+`compose.yaml`:
+
+```yaml
+services:
+  dispatcher:
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      PYTHONPATH: /app/src:/plugins
+      DISPATCH_PLUGINS: claude_code
+      CLAUDE_RUNNER_URL: http://host.docker.internal:11438
+    volumes:
+      - ../claude-runner/src/claude_code:/plugins/claude_code:ro
+```
+
+Put `CLAUDE_RUNNER_TOKEN` in the dispatcher's `.env`, the same as the runner's. It's a password the
+two share, made up above, not an Anthropic key: keep the dispatcher's `ANTHROPIC_API_KEY` as it is. Then rebuild and
+restart the dispatcher. `GET /health` lists `claude_code` among the plugins once it loaded.
+
+### Home Assistant
+
+Copy `homeassistant/packages/claude_code.yaml` next to `claude.yaml` in `packages/`, and
+`homeassistant/custom_sentences/en/claude_code.yaml` into `custom_sentences/en/`. Expose
+`script.hand_to_claude_code` to Assist, so the local model can hand requests over, and restart Home
+Assistant.
+
+"Ask Claude Code …" is also matched by the dispatcher's "ask Claude …" sentence, with "code" as the
+start of the request. Check which one Home Assistant picks before relying on it.
+
+## Using it
+
+- "Ask Claude Code why the render box keeps restarting", or "have Claude Code look into the backups".
+  Or just ask, and the local model hands it over when it needs digging.
+- It says "Okay, Claude Code is looking into it", and announces the answer when it's done.
+- Asked again within half an hour in the same project, it carries on the same session.
+- A request has to be in a project the runner has folders for. With no project named or worked out
+  from the notes, it asks which, unless `default` gives folders for no project.
+
+## Developing
+
+```sh
+.venv/bin/python -m pytest
+.venv/bin/pyright
+```
+
+The plugin's tests run a real dispatcher with the dispatcher's own test helpers, from the sibling
+folder, against a real runner with a fake Claude Code.

@@ -1,0 +1,65 @@
+"""The runner's HTTP API: the token, the checks on a request, and a turn streamed as JSON lines."""
+
+import asyncio, json
+from collections.abc import Callable
+from typing import Any
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from claude_runner.runner import Runner
+from claude_runner.server import make_app
+from fakes import TOKEN, FakeClient, config, result
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def call(tmp_path, steps, client: Callable[[Any], FakeClient] = FakeClient):
+    async def main():
+        async with TestClient(TestServer(make_app(Runner(config(tmp_path), client)))) as http:
+            return await steps(http)
+    return asyncio.run(main())
+
+
+def test_everything_but_health_needs_the_token(tmp_path):
+    async def steps(http):
+        health = await http.get("/health")
+        without = await http.get("/projects")
+        wrong = await http.post("/turns", json={"prompt": "hi"}, headers={"Authorization": "Bearer nope"})
+        right = await http.get("/projects", headers=AUTH)
+        return health.status, without.status, wrong.status, await right.json()
+
+    health, without, wrong, projects = call(tmp_path, steps)
+    assert (health, without, wrong) == (200, 401, 401)
+    assert projects == {"projects": ["render-box"], "default": False}
+
+
+def test_a_turn_is_streamed(tmp_path):
+    async def steps(http):
+        r = await http.post("/turns", json={"prompt": "why so slow?", "project": "render-box"}, headers=AUTH)
+        return r.status, [json.loads(line) for line in (await r.text()).splitlines()]
+
+    status, events = call(tmp_path, steps)
+    assert status == 200
+    assert [e["event"] for e in events] == ["tool", "done"]
+    assert events[-1]["session"] == "session-1"
+
+
+def test_a_failed_turn_ends_with_an_error_event(tmp_path):
+    async def steps(http):
+        r = await http.post("/turns", json={"prompt": "why?", "project": "render-box"}, headers=AUTH)
+        return [json.loads(line) for line in (await r.text()).splitlines()]
+
+    events = call(tmp_path, steps, lambda o: FakeClient(o, [result(subtype="error_max_budget_usd", is_error=True)]))
+    assert events == [{"event": "error", "message": "it reached its budget, so it was stopped"}]
+
+
+def test_bad_requests_are_refused(tmp_path):
+    async def steps(http):
+        out = []
+        for body in ({"prompt": ""}, {"prompt": "hi", "project": 3}, {"prompt": "hi", "resume": 1}, [1],
+                     {"prompt": "hi", "project": "homelab"}, {"prompt": "hi"}):
+            r = await http.post("/turns", json=body, headers=AUTH)
+            out.append(r.status)
+        return out
+
+    assert call(tmp_path, steps) == [400, 400, 400, 400, 404, 404]

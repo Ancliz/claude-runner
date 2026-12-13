@@ -1,0 +1,17 @@
+# A user service: copy to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now claude-runner
+# It runs as you, so Claude Code has your login and your repos. Put CLAUDE_RUNNER_TOKEN in
+# ~/.config/claude-runner/env (CLAUDE_RUNNER_TOKEN=...), readable only by you.
+[Unit]
+Description=Claude Code sessions for the house's dispatcher
+After=network-online.target docker.service
+
+[Service]
+WorkingDirectory=%h/repos/homeassistant/claude-runner
+EnvironmentFile=%h/.config/claude-runner/env
+ExecStart=%h/repos/homeassistant/claude-runner/.venv/bin/python -m claude_runner
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

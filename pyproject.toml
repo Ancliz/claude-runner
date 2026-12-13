@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+# Two packages: claude_runner, the service run on the host with the "runner" extra
+# (pip install -e '.[runner]'), and claude_code, the dispatcher's plugin, installed into the
+# dispatcher's environment without it
+[project]
+name = "claude-runner"
+requires-python = ">=3.13"
+dynamic = ["version"]
+dependencies = ["aiohttp==3.14.5", "pyyaml==6.0.4"]
+
+[project.optional-dependencies]
+runner = ["claude-agent-sdk==0.2.193"]
+
+[project.scripts]
+claude-runner = "claude_runner.__main__:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "claude_runner.VERSION"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.pyright]
+include = ["src", "tests"]
+strict = ["src/claude_runner/config.py", "src/claude_runner/server.py", "src/claude_code"]
+ignore = ["src/claude_runner/logsetup.py"]
+# The dispatcher from its sibling folder, as source, and its test helpers
+extraPaths = ["src", "../dispatcher/src", "../dispatcher/tests"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.13"

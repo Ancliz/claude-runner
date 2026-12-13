@@ -1,0 +1,14 @@
+# Copy to custom_sentences/en/ in Home Assistant's config folder, next to claude.yaml's sentences. The
+# intent script is in packages/claude_code.yaml.
+language: "en"
+intents:
+  ClaudeCodeAsk:
+    data:
+      - sentences:
+          - "ask <claude> code [to|about] {request}"
+          - "(have|get) <claude> code [to] {request}"
+lists:
+  request:
+    wildcard: true
+expansion_rules:
+  claude: "(claude|claud|clyde)"

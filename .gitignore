@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv
+venv
+
+# Tooling caches
+.pytest_cache/
+
+# Each machine's own config, log config and logs
+runner.yaml
+logging.json
+logs/
