@@ -34,9 +34,11 @@ from dispatcher.notes.conversations import write_exchange
 from dispatcher.plugins import PluginError
 from dispatcher.plugins.context import Context, Plugin
 from dispatcher.privacy import PrivacyGatewayError, same
+from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.voice.commands import Reply, carries_on
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY, spoken_list
 
+from claude_code import notes as session_notes
 from claude_code.runner_client import RunnerClient, RunnerUnavailable
 from claude_code.session import STATUS, Session, for_session
 
@@ -95,15 +97,16 @@ class ClaudeCode(Plugin):
         self.session: Session | None = None
         self.locks: dict[int, asyncio.Lock] = {}  # by thread: a session's turns run one at a time
         self.watcher: asyncio.Task[None] | None = None
+        self.writing: set[asyncio.Task[None]] = set()  # sessions being written up
 
     async def start(self) -> None:
         self.watcher = asyncio.create_task(self.watch(), name="claude-code-sessions")
 
     async def stop(self) -> None:
-        if self.watcher is not None:
-            self.watcher.cancel()
+        for task in [*([self.watcher] if self.watcher else []), *self.writing]:
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self.watcher
+                await task
         await self.runner.close()
 
     async def watch(self) -> None:
@@ -160,6 +163,70 @@ class ClaudeCode(Plugin):
                       (time.monotonic() - session.opened) / 60,
                       extra={"event": "session_closed", "project": session.project, "why": why,
                              "minutes": round((time.monotonic() - session.opened) / 60, 1)})
+        if session.turns:
+            task = asyncio.create_task(self.write_up(session), name="claude-code-write-up")
+            self.writing.add(task)
+            task.add_done_callback(self.writing.discard)
+
+    async def write_up(self, session: Session) -> None:
+        """Have the closed session sum itself up, and write that to the notes: a session note,
+        proposed decisions and a revised state.md, fully redacted and uncommitted. It waits for the
+        session's last turn. A problem is logged, and nothing half-done is left behind it."""
+        project = session.project
+        lock = self.locks.setdefault(session.thread, asyncio.Lock()) if session.thread is not None else asyncio.Lock()
+        try:
+            async with lock:
+                resume = next((s for job_id in reversed(session.turns) if (s := self.sessions.get(job_id))), None)
+                if resume is None:
+                    return
+                gw = self.ctx.gateway()
+                state = self.ctx.notes.state(project)
+                prompt = gw.redact(session_notes.summary_prompt(gw.restore(state), self.ctx.args.state_budget),
+                                   names=False).text
+                done: dict[str, Any] | None = None
+                async with asyncio.timeout(TURN_MINUTES * 60):
+                    async for event in self.runner.turn(prompt, project, resume, session_notes.SCHEMA):
+                        if event.get("event") == "done":
+                            done = event
+                        elif event.get("event") == "error":
+                            raise RunnerUnavailable(str(event.get("message")))
+            summary = session_notes.valid(done.get("structured") if done else None)
+            if summary is None:
+                raise ValueError("the summary didn't have what a note needs")
+            self.write_notes(session, summary, resume, state)
+        except (RunnerUnavailable, NotesError, PrivacyGatewayError, TimeoutError, ValueError) as err:
+            self.log.warning("couldn't write up the Claude Code session on %s: %s", project, err,
+                             extra={"event": "session_note_failed", "project": project, "reason": str(err)})
+
+    def write_notes(self, session: Session, summary: dict[str, Any], resume: str, state: str) -> None:
+        """Redact the summary fully, as all notes are, then write its decisions, the revised state.md
+        and the session note. Raises NotesError or PrivacyGatewayError."""
+        project = session.project
+        texts: list[str] = [summary["title"], summary["goal"], summary["next_step"], summary["state"],
+                            *summary["findings"], *summary["open_threads"],
+                            *(part for d in summary["decisions"] for part in (d["title"], d["body"]))]
+        out, _ = self.ctx.gateway().redact_parts(*texts)
+        title, goal, next_step, revised = out[:4]
+        rest = out[4:]
+        findings, rest = rest[:len(summary["findings"])], rest[len(summary["findings"]):]
+        threads, rest = rest[:len(summary["open_threads"])], rest[len(summary["open_threads"]):]
+        decided = [(rest[i], rest[i + 1]) for i in range(0, len(rest), 2)]
+        today = datetime.now()
+        proposed: list[tuple[str, str]] = []
+        for heading, body in decided:
+            name = self.ctx.notes.write_decision(project, heading, body, None, f"session {resume[:8]}", today.date())
+            proposed.append((name, heading))
+        if revised.strip() and revised.strip() != state.strip():
+            if len(revised) > self.ctx.args.state_budget:
+                self.log.warning("the revised %s/state.md is %d characters, over its budget of %d; trim it",
+                                 project, len(revised), self.ctx.args.state_budget,
+                                 extra={"event": "state_over_budget", "project": project, "chars": len(revised),
+                                        "budget": self.ctx.args.state_budget})
+            self.ctx.notes.write_state(project, revised)
+        cleaned = {**summary, "title": title, "goal": goal, "next_step": next_step, "findings": findings,
+                   "open_threads": threads}
+        text = session_notes.note(project, cleaned, session.began, today, session.thread, resume, proposed)
+        self.ctx.notes.write_session(project, session.began, title, text)
 
     async def open_session(self, body: dict[str, Any]) -> Reply:
         target = body.get("project")
@@ -190,8 +257,9 @@ class ClaudeCode(Plugin):
     async def end_session(self, body: dict[str, Any]) -> Reply:
         if self.session is None:
             return NO_SESSION
+        writing = bool(self.session.turns)
         self.close("asked")
-        return "Okay, I've closed the Claude Code session."
+        return "Okay, I've closed the Claude Code session." + (" I'll write it up in the notes." if writing else "")
 
     async def claim(self, body: dict[str, Any]) -> Reply | None:
         """Take a question for Claude if it's for the open session: see session.for_session."""
@@ -229,6 +297,7 @@ class ClaudeCode(Plugin):
             if session.thread is None and queued is not None:
                 session.thread = queued["thread"]
             session.running.add(job_id)
+            session.turns.append(job_id)
             session.touch()
             if session.focused:
                 self.ctx.keep_talking()
@@ -268,12 +337,15 @@ class ClaudeCode(Plugin):
 
     async def turn(self, job: Job) -> Outcome:
         job_id, project = job["id"], job["project"]
+        resume = self.resume_for(job)
         try:
             gw = self.ctx.gateway()
-            prompt = gw.redact(job["request"], names=False).text
+            text = job["request"]
+            if resume is None and project:
+                text = self.briefed(job, text, gw)
+            prompt = gw.redact(text, names=False).text
         except PrivacyGatewayError as err:
             raise JobError(str(err)) from None
-        resume = self.resume_for(job)
         done: dict[str, Any] | None = None
         try:
             async with asyncio.timeout(TURN_MINUTES * 60):
@@ -309,6 +381,26 @@ class ClaudeCode(Plugin):
                              "resumed": resume is not None, "seconds": done.get("seconds"),
                              "cost_usd": done.get("cost_usd"), "turns": done.get("turns")})
         return Outcome(full, say, sent=sent, reply=f"SAY: {said}\n\n{kept}")
+
+    def briefed(self, job: Job, request: str, gw: PrivacyGateway) -> str:
+        """The first turn of a session, with what the notes say about its project before it: state.md,
+        where the last session left off, and the decisions that match. The notes are redacted, so the
+        real names are put back, as Claude Code works with them. A problem with the notes is logged,
+        and the request goes without them."""
+        project = job["project"]
+        try:
+            hits = self.ctx.index.search(project, gw.redact(request, save=False).text, limit=3)
+            given = session_notes.background(project, self.ctx.notes.state(project),
+                                             self.ctx.notes.latest_session(project), hits)
+        except NotesError as err:
+            self.log.warning("job %d goes without its notes: %s", job["id"], err,
+                             extra={"event": "notes_error", "job": job["id"], "reason": str(err)})
+            return request
+        if given is None:
+            return request
+        self.log.info("briefed job %d from %s's notes", job["id"], project,
+                      extra={"event": "briefed", "job": job["id"], "project": project, "decisions": len(hits)})
+        return f"{gw.restore(given)}\n\n===\n\nThe request:\n\n{request}"
 
     def remember(self, job: Job, title: str, body: str, supersedes: str | None) -> str | None:
         """Write the decision the answer proposed, fully redacted, for review. Returns its file name."""

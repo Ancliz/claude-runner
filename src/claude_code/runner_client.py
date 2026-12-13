@@ -50,11 +50,13 @@ class RunnerClient:
         self.known = (time.monotonic(), projects, default)
         return projects, default
 
-    async def turn(self, prompt: str, project: str | None, resume: str | None) -> AsyncIterator[dict[str, Any]]:
+    async def turn(self, prompt: str, project: str | None, resume: str | None,
+                   schema: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
         """The turn's events, as the runner sends them. Raises RunnerUnavailable."""
         try:
             async with self.http().post(f"{self.url}/turns",
-                                        json={"prompt": prompt, "project": project, "resume": resume}) as response:
+                                        json={"prompt": prompt, "project": project, "resume": resume,
+                                              "schema": schema}) as response:
                 if response.status != 200:
                     try:
                         reason = (await response.json()).get("error")

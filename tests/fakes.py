@@ -20,9 +20,9 @@ def config(tmp_path, **changes: Any) -> Config:
 
 
 def result(text: str | None = "SAY: The disk is full.\n\nThe render box's disk is at 99%.", subtype: str = "success",
-           is_error: bool = False, session: str = "session-1") -> ResultMessage:
+           is_error: bool = False, session: str = "session-1", structured: Any = None) -> ResultMessage:
     return ResultMessage(subtype=subtype, duration_ms=1200, duration_api_ms=1000, is_error=is_error, num_turns=3,
-                         session_id=session, total_cost_usd=0.02, result=text)
+                         session_id=session, total_cost_usd=0.02, result=text, structured_output=structured)
 
 
 class FakeClient:

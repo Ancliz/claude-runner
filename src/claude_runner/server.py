@@ -5,7 +5,8 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
     GET  /metrics  the runner's state for Prometheus: its version, slots, turns running and projects.
                    What happened over time (turns, how long they took, what they cost) is in the logs
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
-    POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null}
+    POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null,
+                    "schema": a JSON Schema for a structured answer, or null}
                    streams one JSON line per event (see runner.Runner.turn), ending with "done" or
                    {"event": "error", "message": ...}. Closing the connection stops the turn."""
 
@@ -76,6 +77,9 @@ async def turns(request: web.Request) -> web.StreamResponse:
         return web.json_response({"error": "project must be a name or null"}, status=400)
     if resume is not None and not isinstance(resume, str):
         return web.json_response({"error": "resume must be a session id or null"}, status=400)
+    schema = body.get("schema")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if schema is not None and not isinstance(schema, dict):
+        return web.json_response({"error": "schema must be a JSON Schema object or null"}, status=400)
     runner = request.app[RUNNER]
     try:
         runner.config.folders(project)
@@ -84,7 +88,7 @@ async def turns(request: web.Request) -> web.StreamResponse:
     response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
     await response.prepare(request)
     try:
-        async for event in runner.turn(prompt, project, resume):
+        async for event in runner.turn(prompt, project, resume, schema):  # pyright: ignore[reportUnknownArgumentType]
             await response.write(line(event))
     except (RunnerError, ConfigError) as err:
         await response.write(line({"event": "error", "message": str(err)}))

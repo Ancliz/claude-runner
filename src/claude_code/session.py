@@ -12,6 +12,7 @@ Unfocused, a session carries on with what it was asked, its answer is announced,
 that are clearly for it reach it."""
 
 import re, time
+from datetime import datetime
 from dataclasses import dataclass, field
 
 from dispatcher.notes.inference import Inference
@@ -37,6 +38,8 @@ class Session:
     opened: float = field(default_factory=time.monotonic)
     last: float = field(default_factory=time.monotonic)  # when something was last said to it, or it answered
     running: set[int] = field(default_factory=set[int])  # its jobs not yet finished
+    turns: list[int] = field(default_factory=list[int])  # its jobs, in order
+    began: datetime = field(default_factory=datetime.now)  # when it opened, for its note
 
     def touch(self) -> None:
         self.last = time.monotonic()

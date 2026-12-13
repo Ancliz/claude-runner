@@ -124,8 +124,23 @@ mode.
   an hour without. Opening one on another project closes the first.
 
 Only one session is open at a time, and it's forgotten if the dispatcher restarts (its turns are
-still in the jobs, and a request soon after carries on). Sessions don't write notes of their own yet
-(step 22c): each turn goes in the day's conversation log.
+still in the jobs, and a request soon after carries on).
+
+### What a session leaves in the notes
+
+Each turn goes in the day's conversation log, like any answer. When a session closes, however it
+closes, it sums itself up in one more turn, and the plugin writes to the notes repo, fully redacted and
+left uncommitted for you to review:
+
+- a session note, `<project>/sessions/YYYY-MM-DD-HHMM-slug.md`: the goal, findings, proposed
+  decisions, open threads and the next step, with links to the decisions and the day's log
+- each decision it settled, proposed for review (`status: proposed`)
+- a revised `state.md`, so `git diff` shows what the session changed
+
+The next session in that project, or a one-off request, starts from the notes rather than an old
+transcript: `state.md`, where the last session left off, and the decisions that match the request,
+with the real names put back. Review the state and decisions with `git diff` in the notes repo, and
+commit what you keep.
 
 ## Logs and metrics
 
@@ -156,6 +171,9 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
 | `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
 | `runner_unavailable` | warning | `reason` |
+| `briefed` | info | `job`, `project`, `decisions`: a session's first turn was given the project's notes |
+| `session_noted`, `state_revised` | info | `project`, `file` or `chars`: the core's notes writer |
+| `session_note_failed` | warning | `project`, `reason`: nothing was written |
 | `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |
 
 A failed turn fails its job, which the dispatcher logs as `failed` with `kind="claude_code"`. The

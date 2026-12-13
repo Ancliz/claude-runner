@@ -61,7 +61,8 @@ class Runner:
         self.slots = asyncio.Semaphore(config.concurrency)
         self.running = 0  # turns running now, for /metrics
 
-    def options(self, project: str | None, resume: str | None) -> ClaudeAgentOptions:
+    def options(self, project: str | None, resume: str | None,
+                schema: dict[str, Any] | None = None) -> ClaudeAgentOptions:
         """Raises ConfigError for a project with no folders."""
         c = self.config
         where = c.folders(project)
@@ -76,25 +77,28 @@ class Runner:
             disallowed_tools=sorted(set(c.disallowed_tools) | set(EDITING)),
             setting_sources=c.setting_sources,  # pyright: ignore[reportArgumentType]
             system_prompt={"type": "preset", "preset": "claude_code", "append": VOICE},
-            max_budget_usd=c.budget_usd
+            max_budget_usd=c.budget_usd,
+            output_format=None if schema is None else {"type": "json_schema", "schema": schema}
         )
 
-    async def turn(self, prompt: str, project: str | None, resume: str | None = None) -> AsyncIterator[dict[str, Any]]:
+    async def turn(self, prompt: str, project: str | None, resume: str | None = None,
+                   schema: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
         """One turn: yields {"event": "tool", "name": ...} for each tool used, then {"event": "done",
-        "text": ..., "session": ..., "cost_usd": ..., "turns": ..., "seconds": ...}. Raises RunnerError,
-        and ConfigError for a project with no folders. Closing the generator (the dispatcher went
-        away, or cancelled the job) stops the turn."""
-        options = self.options(project, resume)
+        "text": ..., "session": ..., "cost_usd": ..., "turns": ..., "seconds": ...}. With `schema`, a
+        JSON Schema, the answer is structured to it, as "structured" in the done event. Raises
+        RunnerError, and ConfigError for a project with no folders. Closing the generator (the
+        dispatcher went away, or cancelled the job) stops the turn."""
+        options = self.options(project, resume, schema)
         async with self.slots:
             self.running += 1
             try:
-                async for event in self.run(options, prompt, project, resume):
+                async for event in self.run(options, prompt, project, resume, schema is not None):
                     yield event
             finally:
                 self.running -= 1
 
     async def run(self, options: ClaudeAgentOptions, prompt: str, project: str | None,
-                  resume: str | None) -> AsyncIterator[dict[str, Any]]:
+                  resume: str | None, structured: bool) -> AsyncIterator[dict[str, Any]]:
         """The turn itself, once it has a slot."""
         began = time.monotonic()
         log.info("started a turn in %s%s", project or "no project", ", resuming" if resume else "",
@@ -129,14 +133,16 @@ class Runner:
         seconds = round(time.monotonic() - began, 1)
         fields = {"project": project, "seconds": seconds, "cost_usd": result.total_cost_usd,
                   "turns": result.num_turns, "tools": tools, "stop": result.subtype}
-        if result.is_error or not (result.result or "").strip():
+        answered = result.structured_output is not None if structured else bool((result.result or "").strip())
+        if result.is_error or not answered:
             log.warning("a turn in %s ended with %s after %.0f s", project or "no project", result.subtype, seconds,
                         extra={"event": "turn_failed", "reason": result.subtype, **fields})
             raise RunnerError(stopped(result.subtype))
         log.info("finished a turn in %s in %.0f s", project or "no project", seconds,
                  extra={"event": "turn_finished", **fields})
-        yield {"event": "done", "text": result.result, "session": result.session_id,
-               "cost_usd": result.total_cost_usd, "turns": result.num_turns, "seconds": seconds}
+        yield {"event": "done", "text": result.result or "", "session": result.session_id,
+               "cost_usd": result.total_cost_usd, "turns": result.num_turns, "seconds": seconds,
+               **({"structured": result.structured_output} if structured else {})}
 
     def failed(self, project: str | None, began: float, reason: str) -> None:
         seconds = round(time.monotonic() - began, 1)

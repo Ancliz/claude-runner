@@ -1,0 +1,130 @@
+"""What a session leaves in the notes when it closes, and what the next one starts from.
+
+When a session closes it's asked, in one more turn, to sum itself up to SCHEMA. That becomes a session
+note (<project>/sessions/YYYY-MM-DD-HHMM-slug.md), proposed decisions, and a revised state.md, all
+redacted and left uncommitted for review. The next session in the project starts from a brief, not an
+old transcript: state.md, the latest note's open threads and next step, and the decisions that match
+the first question."""
+
+import re
+from datetime import datetime
+from typing import Any
+
+import yaml
+
+from dispatcher.notes.index import Hit
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "A short title for the session, under eight words"},
+        "goal": {"type": "string", "description": "What the session set out to do, in a sentence"},
+        "findings": {"type": "array", "items": {"type": "string"},
+                     "description": "What was found or done, one point each, most important first"},
+        "decisions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"title": {"type": "string"},
+                           "body": {"type": "string", "description": "What was decided and why, to stand alone"}},
+            "required": ["title", "body"], "additionalProperties": False},
+            "description": "Decisions the household settled in the session and is likely to act on; empty if none"},
+        "open_threads": {"type": "array", "items": {"type": "string"},
+                         "description": "Questions left open and work not finished, one each"},
+        "next_step": {"type": "string", "description": "The one thing to do next"},
+        "state": {"type": "string",
+                  "description": "The project's whole state.md, revised: where the project stands now, in Markdown"}
+    },
+    "required": ["title", "goal", "findings", "decisions", "open_threads", "next_step", "state"],
+    "additionalProperties": False
+}
+
+
+def summary_prompt(state: str, budget: int) -> str:
+    """The closing turn's request. `state` is the project's state.md as it stands."""
+    current = state.strip() or "(There's no state.md yet.)"
+    return f"""\
+The household has finished this session. Sum it up for their notes, which the next session will \
+start from instead of this conversation, so write each part to stand alone.
+
+Also revise the project's state.md: where the project stands now, kept short (under {budget} \
+characters), in Markdown. Keep what's still true, change what this session changed, and drop what's \
+done or no longer matters. Here it is as it stands:
+
+{current}"""
+
+
+def sections(text: str) -> dict[str, str]:
+    """A note's "## " sections by heading, lower case."""
+    found: dict[str, str] = {}
+    for part in re.split(r"^## ", text, flags=re.MULTILINE)[1:]:
+        heading, _, body = part.partition("\n")
+        found[heading.strip().lower()] = body.strip()
+    return found
+
+
+def note(project: str, summary: dict[str, Any], opened: datetime, closed: datetime, thread: int | None,
+         session: str | None, decisions: list[tuple[str, str]]) -> str:
+    """The session note's Markdown. `decisions` are the proposed decisions' file names and titles. All
+    the text in `summary` must already be redacted."""
+    front: dict[str, Any] = {"project": project, "date": opened.date(), "opened": f"{opened:%H:%M}",
+                             "closed": f"{closed:%H:%M}"}
+    if thread is not None:
+        front["conversation"] = thread
+    if session:
+        front["session"] = session
+    parts = [f"---\n{yaml.safe_dump(front, sort_keys=False, allow_unicode=True)}---",
+             f"# {summary['title'].strip()}",
+             f"**Goal:** {summary['goal'].strip()}"]
+    parts.append("## Findings\n\n" + bullets(summary["findings"], "Nothing found."))
+    if decisions:
+        parts.append("## Decisions\n\n" + "\n".join(
+            f"- Proposed [decision {name[:4]}](../decisions/{name}): {title}" for name, title in decisions))
+    parts.append("## Open threads\n\n" + bullets(summary["open_threads"], "None."))
+    parts.append(f"## Next step\n\n{summary['next_step'].strip() or 'None.'}")
+    days = sorted({opened.date(), closed.date()})
+    parts.append("## Conversation\n\n" + "\n".join(
+        f"- [{day:%A} {day.day} {day:%B}](../conversations/{day:%Y-%m-%d}.md)" for day in days))
+    return "\n\n".join(parts)
+
+
+def bullets(items: list[str], empty: str) -> str:
+    lines = [f"- {' '.join(item.split())}" for item in items if item.strip()]
+    return "\n".join(lines) if lines else empty
+
+
+def valid(summary: Any) -> dict[str, Any] | None:
+    """The summary, if it has what the note needs, with the types it should have."""
+    if not isinstance(summary, dict):
+        return None
+    s: dict[str, Any] = dict(summary)  # pyright: ignore[reportUnknownArgumentType]
+    texts = ("title", "goal", "next_step", "state")
+    if not all(isinstance(s.get(k), str) for k in texts) or not s["title"].strip():
+        return None
+    lists = ("findings", "open_threads")
+    if not all(isinstance(s.get(k), list) and all(isinstance(i, str) for i in s[k]) for k in lists):
+        return None
+    decisions = s.get("decisions")
+    if not isinstance(decisions, list) or not all(
+            isinstance(d, dict) and isinstance(d.get("title"), str) and isinstance(d.get("body"), str)  # pyright: ignore[reportUnknownMemberType]
+            for d in decisions):  # pyright: ignore[reportUnknownVariableType]
+        return None
+    return s
+
+
+def background(project: str, state: str, latest: tuple[str, str] | None, hits: list[Hit]) -> str | None:
+    """What a new session's first turn is given before the request: where the project stands, where
+    the last session left off, and the decisions that match the request. All of it as stored,
+    redacted. None if the notes have nothing."""
+    parts: list[str] = []
+    if state.strip():
+        parts.append(f"Where the project {project} stands, from the household's notes:\n\n{state.strip()}")
+    if latest is not None:
+        name, text = latest
+        found = sections(text)
+        left = [f"### {heading.capitalize()}\n\n{found[heading]}" for heading in ("open threads", "next step")
+                if found.get(heading)]
+        if left:
+            parts.append(f"Where the last session ({name[:10]}) left off:\n\n" + "\n\n".join(left))
+    if hits:
+        parts.append("Decisions made before that may bear on this:\n\n" + "\n\n---\n\n".join(
+            f"Decision {hit.name[:4]}, made {hit.decided}:\n\n{hit.body.strip()[:2000]}" for hit in hits))
+    return "\n\n===\n\n".join(parts) if parts else None

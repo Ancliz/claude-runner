@@ -277,3 +277,99 @@ def test_a_session_needs_a_project_the_runner_has(tmp_path, runner_port):
 
     reply, session = with_runner(tmp_path, runner_port, steps)
     assert reply == "Which project? Claude Code works on render-box." and session is None
+
+
+# What a session leaves in the notes (step 22c)
+
+SUMMARY = {
+    "title": "Fileserver's full disk",
+    "goal": "Find out why fileserver is slow.",
+    "findings": ["Fileserver's cache filled its disk.", "  "],
+    "decisions": [{"title": "Clear fileserver's cache weekly", "body": "It fills the disk otherwise."}],
+    "open_threads": ["Whether fileserver's fans are loud."],
+    "next_step": "Add the weekly clear to fileserver's timers.",
+    "state": "# Render box\n\nFileserver's cache is cleared weekly."
+}
+
+
+class Summing(FakeClient):
+    """Answers a turn, or with a schema, sums the session up as `summary`."""
+    summary = SUMMARY
+
+    def __init__(self, options):
+        if options.output_format:
+            super().__init__(options, [result(text="", structured=self.summary, session="session-1")])
+        else:
+            super().__init__(options, [result(ANSWER)])
+
+
+def test_a_closed_session_is_written_up_in_the_notes(tmp_path, runner_port):
+    async def steps(d, fake):
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="why is fileserver slow?")
+        await finished(d, d.jobs.latest()["id"])
+        closed = await say(d, action="claude_code_done")
+        await until(lambda: not plugin_of(d).writing)
+        return closed
+
+    closed = with_runner(tmp_path, runner_port, steps, Summing)
+    assert closed == "Okay, I've closed the Claude Code session. I'll write it up in the notes."
+    summing = FakeClient.made[-1]
+    assert summing.options.output_format["type"] == "json_schema" and summing.options.resume == "session-1"
+    assert "# Render box" in summing.prompts[0]
+    root = tmp_path / "notes" / "render-box"
+    [note] = list((root / "sessions").glob("*.md"))
+    text = note.read_text()
+    assert note.name.endswith("-host-1-s-full-disk.md")
+    for heading in ("## Findings", "## Decisions", "## Open threads", "## Next step", "## Conversation"):
+        assert heading in text
+    assert "session: session-1" in text and "(../decisions/0002-" in text
+    # Everything written is fully redacted
+    decisions = sorted((root / "decisions").glob("*.md"))
+    state = (root / "state.md").read_text()
+    for written in (text, state, *(p.read_text() for p in decisions)):
+        assert "fileserver" not in written.lower() and "<HOST-1>" in written
+    assert "cleared weekly" in state
+
+
+def test_a_summary_without_what_a_note_needs_writes_nothing(tmp_path, runner_port, caplog):
+    caplog.set_level(logging.INFO)
+
+    class Broken(Summing):
+        summary = {"title": "No body"}
+
+    async def steps(d, fake):
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="why is it slow?")
+        await finished(d, d.jobs.latest()["id"])
+        await say(d, action="claude_code_done")
+        await until(lambda: not plugin_of(d).writing)
+
+    with_runner(tmp_path, runner_port, steps, Broken)
+    assert not (tmp_path / "notes" / "render-box" / "sessions").exists()
+    assert (tmp_path / "notes" / "render-box" / "state.md").read_text() == "# Render box\n\nA box that renders."
+    assert any(getattr(r, "event", None) == "session_note_failed" for r in caplog.records)
+
+
+def test_a_new_session_starts_from_the_notes_with_the_names_put_back(tmp_path, runner_port):
+    sessions = tmp_path / "notes" / "render-box" / "sessions"
+
+    async def steps(d, fake):
+        (tmp_path / "notes" / "render-box" / "state.md").write_text("# Render box\n\nBacks up to <HOST-1>.")
+        sessions.mkdir()
+        (sessions / "2026-12-13-0900-disk.md").write_text(
+            "# Disk\n\n## Open threads\n\n- Whether <HOST-1> needs a new disk.\n\n## Next step\n\nOrder one.")
+        d.ready_gateway().redact("fileserver")  # so <HOST-1> is fileserver
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="where were we with the disk?")
+        await finished(d, d.jobs.latest()["id"])
+        await say(d, action="ask", request="and the fans?")
+        await finished(d, d.jobs.latest()["id"])
+
+    with_runner(tmp_path, runner_port, steps)
+    first, second = FakeClient.made[0].prompts[0], FakeClient.made[1].prompts[0]
+    assert "Backs up to fileserver." in first and "<HOST-1>" not in first
+    assert "Where the last session (2026-12-13) left off" in first and "Order one." in first
+    assert first.rstrip().endswith("where were we with the disk?")
+    # Only a session's first turn is briefed: the rest resume it
+    assert "Backs up" not in second

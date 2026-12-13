@@ -84,3 +84,25 @@ def test_running_turns_are_counted(tmp_path):
     runner = Runner(config(tmp_path), Watching)
     turn(runner)
     assert seen == [1] and runner.running == 0
+
+def test_a_turn_with_a_schema_answers_structured(tmp_path):
+    made = []
+    structured = {"title": "Disk"}
+    runner = Runner(config(tmp_path), lambda o: made.append(FakeClient(o, [result(text="", structured=structured)])) or made[-1])
+
+    async def main():
+        return [e async for e in runner.turn("sum it up", "render-box", "session-1", {"type": "object"})]
+
+    events = asyncio.run(main())
+    assert made[0].options.output_format == {"type": "json_schema", "schema": {"type": "object"}}
+    assert events[-1]["structured"] == structured
+
+
+def test_a_turn_with_a_schema_and_no_structured_answer_fails(tmp_path):
+    runner = Runner(config(tmp_path), lambda o: FakeClient(o, [result(text="prose instead")]))
+
+    async def main():
+        return [e async for e in runner.turn("sum it up", "render-box", None, {"type": "object"})]
+
+    with pytest.raises(RunnerError):
+        asyncio.run(main())
