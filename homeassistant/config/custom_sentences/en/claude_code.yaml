@@ -1,5 +1,5 @@
 # Copy to custom_sentences/en/ in Home Assistant's config folder, next to claude.yaml's sentences. The
-# intent script is in packages/claude_code.yaml.
+# intent scripts are in packages/claude_code.yaml.
 language: "en"
 intents:
   ClaudeCodeAsk:
@@ -7,8 +7,26 @@ intents:
       - sentences:
           - "ask <claude> code [to|about] {request}"
           - "(have|get) <claude> code [to] {request}"
+  ClaudeCodeSession:
+    data:
+      - sentences:
+          - "let's work on [the] {project} [project] with <claude> code"
+          - "(start|open) [a] <claude> code session (on|for|in) [the] {project} [project]"
+          - "(get|bring) <claude> code (on|onto) [the] {project} [project]"
+  ClaudeCodeLeave:
+    data:
+      - sentences:
+          - "leave [the] [<claude> code] session"
+          - "leave <claude> code to it"
+  ClaudeCodeDone:
+    data:
+      - sentences:
+          - "we're done with <claude> code"
+          - "(close|end|stop) [the] <claude> code session"
 lists:
   request:
+    wildcard: true
+  project:
     wildcard: true
 expansion_rules:
   claude: "(claude|claud|clyde)"

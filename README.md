@@ -90,12 +90,42 @@ start of the request. Check which one Home Assistant picks before relying on it.
 
 ## Using it
 
+### A one-off request
+
 - "Ask Claude Code why the render box keeps restarting", or "have Claude Code look into the backups".
   Or just ask, and the local model hands it over when it needs digging.
 - It says "Okay, Claude Code is looking into it", and announces the answer when it's done.
 - Asked again within half an hour in the same project, it carries on the same session.
 - A request has to be in a project the runner has folders for. With no project named or worked out
   from the notes, it asks which, unless `default` gives folders for no project.
+
+### A session
+
+For debugging or planning back and forth, open a session on a project: "let's work on the render box
+with Claude Code". It opens with the focus, and turns conversation mode on so you can keep talking
+without the wake word.
+
+Three things are separate: whether a session is open, whether it has the focus, and conversation
+mode.
+
+- **While it has the focus,** every question for Claude goes to it, whether you used the wake word or
+  conversation mode was listening. "Looking." Its answer follows when it's ready. Each turn
+  resumes the one before, so it remembers the conversation, and turns wait for each other.
+- **It gets the focus** when it opens, or when you name its project, say "Claude Code", or ask how
+  it's going ("where are we at", "how's it going"), with the wake word or not.
+- **It loses the focus** when you name another project, say "leave the session", or after ten minutes
+  with nothing said to it (not while it's working). It carries on in the background: its answers are
+  still announced, and everything else goes to Claude as usual.
+- **Conversation mode only keeps the satellite listening.** "Let's talk" never focuses a session, so
+  you can talk about something else. While a focused session is working, conversation mode doesn't
+  turn itself off for quiet.
+- Asking how it's going while it's still working says so, without asking it again.
+- "We're done with Claude Code" closes it. It also closes after twenty minutes idle with the focus, or
+  an hour without. Opening one on another project closes the first.
+
+Only one session is open at a time, and it's forgotten if the dispatcher restarts (its turns are
+still in the jobs, and a request soon after carries on). Sessions don't write notes of their own yet
+(step 22c): each turn goes in the day's conversation log.
 
 ## Logs and metrics
 
@@ -120,8 +150,11 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 
 | `event` | Level | Fields |
 | --- | --- | --- |
-| `claude_code_queued` | info | `job`, `project`, `follow_up` |
+| `claude_code_queued` | info | `job`, `project`, `follow_up`, `in_session` |
 | `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
+| `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread |
+| `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
+| `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
 | `runner_unavailable` | warning | `reason` |
 | `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |
 

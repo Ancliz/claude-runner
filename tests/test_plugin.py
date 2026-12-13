@@ -4,7 +4,7 @@ redacted; a follow-up resumes the session. All names are made up."""
 
 # pyright: reportOptionalSubscript=false
 
-import socket
+import asyncio, logging, socket
 
 import pytest
 from aiohttp import web
@@ -14,7 +14,7 @@ from claude_runner.runner import Runner
 from claude_runner.server import make_app
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY
 from fakes import TOKEN, FakeClient, config, result
-from support import answer, run_dispatcher, until
+from support import answer, run_dispatcher, say, until
 
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyb2JpbiJ9.c2lnbmF0dXJlLWhlcmU"
 ANSWER = ("SAY: Fileserver's disk is full.\n\nFileserver's cache filled its disk.\n\n"
@@ -155,3 +155,125 @@ def test_it_needs_the_runners_address_and_token(tmp_path, monkeypatch):
         return list(d.plugins.loaded)
 
     assert run_dispatcher(tmp_path, body, plugins=["claude_code"]) == []
+
+# Sessions (step 22b)
+
+def plugin_of(d):
+    return d.plugins.loaded["claude_code"]
+
+
+def garden(tmp_path):
+    (tmp_path / "notes" / "garden").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "notes" / "garden" / "state.md").write_text("# Garden\n\nRaised beds and watering.")
+
+
+async def finished(d, job_id):
+    await until(lambda: d.jobs.get(job_id)["status"] in ("done", "failed"))
+    return d.jobs.get(job_id)
+
+
+def test_a_session_takes_plain_questions_while_focused_and_resumes_each_turn(tmp_path, runner_port):
+    async def steps(d, fake):
+        talked = []
+
+        async def start_talking():
+            talked.append(True)
+
+        plugin_of(d).ctx.start_talking = start_talking
+        opened = await say(d, action="claude_code_session", project="render box")
+        first = await answer(d, action="ask", request="why is it slow?")
+        second = await answer(d, action="ask", request="and what about the fans?")
+        jobs = [j for j in d.jobs.recent(10) if j["kind"] == "claude_code"]
+        done = [await finished(d, j["id"]) for j in sorted(jobs, key=lambda j: j["id"])]
+        return opened, first, second, done, talked
+
+    opened, first, second, done, talked = with_runner(tmp_path, runner_port, steps)
+    assert opened == "Okay, Claude Code is on render box. What are we looking at?" and talked == [True]
+    assert first["speech"] in claude_code.IN_SESSION and first["note"] == claude_code.STARTED_NOTE
+    assert second["speech"] in claude_code.IN_SESSION
+    assert [j["status"] for j in done] == ["done", "done"]
+    assert done[0]["thread"] == done[1]["thread"] and done[0]["project"] == "render-box"
+    # The second waited for the first, and resumed its session
+    assert [c.options.resume for c in FakeClient.made] == [None, "session-1"]
+
+
+def test_conversation_mode_alone_never_focuses_a_session(tmp_path, runner_port):
+    async def steps(d, fake):
+        await say(d, action="claude_code_session", project="render-box")
+        left = await say(d, action="claude_code_leave")
+        await say(d, action="ask", request="what's the tallest mountain?")
+        unfocused = d.jobs.latest()
+        await say(d, action="ask", request="where are we at?")
+        refocused = d.jobs.latest()
+        return left, unfocused, refocused, plugin_of(d).session.focused
+
+    left, unfocused, refocused, focused = with_runner(tmp_path, runner_port, steps)
+    assert left.startswith("Okay, I've left Claude Code to it.")
+    assert unfocused["kind"] == "quick"
+    assert refocused["kind"] == "claude_code" and focused
+
+
+def test_naming_another_project_takes_the_focus_away(tmp_path, runner_port):
+    garden(tmp_path)
+
+    async def steps(d, fake):
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="plan the garden beds")
+        other = d.jobs.latest()
+        await say(d, action="ask", request="and what about the fans?")
+        after = d.jobs.latest()
+        await say(d, action="ask", request="back to the render box, what about the fans?")
+        named = d.jobs.latest()
+        return other, after, named
+
+    other, after, named = with_runner(tmp_path, runner_port, steps)
+    assert other["kind"] == "quick" and other["project"] == "garden"
+    assert after["kind"] == "quick"
+    assert named["kind"] == "claude_code" and named["project"] == "render-box"
+
+
+def test_asking_how_it_is_going_while_it_works_says_so(tmp_path, runner_port):
+    gate = asyncio.Event()
+
+    class Slow(FakeClient):
+        async def receive_response(self):
+            await gate.wait()
+            async for message in super().receive_response():
+                yield message
+
+    async def steps(d, fake):
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="why is it slow?")
+        status = await say(d, action="ask", request="where are we at?")
+        count = len([j for j in d.jobs.recent(10) if j["kind"] == "claude_code"])
+        gate.set()
+        await finished(d, d.jobs.latest()["id"])
+        return status, count
+
+    status, count = with_runner(tmp_path, runner_port, steps, Slow)
+    assert status == claude_code.STILL_WORKING and count == 1
+
+
+def test_closing_ends_the_session(tmp_path, runner_port, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def steps(d, fake):
+        none = await say(d, action="claude_code_done")
+        await say(d, action="claude_code_session", project="render-box")
+        closed = await say(d, action="claude_code_done")
+        await say(d, action="ask", request="where are we at?")
+        return none, closed, d.jobs.latest(), plugin_of(d).session
+
+    none, closed, job, session = with_runner(tmp_path, runner_port, steps)
+    assert none == claude_code.NO_SESSION and closed == "Okay, I've closed the Claude Code session."
+    assert job["kind"] == "quick" and session is None
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert "session_opened" in events and "session_closed" in events
+
+
+def test_a_session_needs_a_project_the_runner_has(tmp_path, runner_port):
+    async def steps(d, fake):
+        return await say(d, action="claude_code_session", project="garden"), plugin_of(d).session
+
+    reply, session = with_runner(tmp_path, runner_port, steps)
+    assert reply == "Which project? Claude Code works on render-box." and session is None

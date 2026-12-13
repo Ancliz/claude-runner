@@ -50,3 +50,37 @@ intent_script:
         response_variable: result
     speech:
       text: "{{ action_response.speech }}"
+  ClaudeCodeSession:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_session
+            project: "{{ project }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeLeave:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_leave
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeDone:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_done
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
