@@ -71,3 +71,16 @@ def test_nothing_asked_or_answered_is_logged(tmp_path, caplog):
     turn(runner, prompt="why is fileserver slow?")
     logged = " ".join(r.getMessage() + str(vars(r)) for r in caplog.records)
     assert "fileserver" not in logged and "disk is full" not in logged
+
+
+def test_running_turns_are_counted(tmp_path):
+    seen = []
+
+    class Watching(FakeClient):
+        async def query(self, prompt):
+            seen.append(runner.running)
+            await super().query(prompt)
+
+    runner = Runner(config(tmp_path), Watching)
+    turn(runner)
+    assert seen == [1] and runner.running == 0

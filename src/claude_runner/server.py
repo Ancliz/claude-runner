@@ -1,7 +1,9 @@
-"""The runner's HTTP API, for the dispatcher's claude_code plugin. Every request but /health carries
-the shared token as a bearer token.
+"""The runner's HTTP API, for the dispatcher's claude_code plugin. Every request carries the shared
+token as a bearer token, apart from /health and /metrics, which say nothing private.
 
     GET  /health   {"ok": true, "version": ...}
+    GET  /metrics  the runner's state for Prometheus: its version, slots, turns running and projects.
+                   What happened over time (turns, how long they took, what they cost) is in the logs
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
     POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null}
                    streams one JSON line per event (see runner.Runner.turn), ending with "done" or
@@ -23,7 +25,7 @@ RUNNER = web.AppKey("runner", Runner)
 
 @web.middleware
 async def token_required(request: web.Request, handler: Any) -> web.StreamResponse:
-    if request.path != "/health":
+    if request.path not in ("/health", "/metrics"):
         given = request.headers.get("Authorization", "")
         expected = f"Bearer {request.app[RUNNER].config.token}"
         if not hmac.compare_digest(given.encode(), expected.encode()):
@@ -39,6 +41,21 @@ async def health(request: web.Request) -> web.Response:
 async def projects(request: web.Request) -> web.Response:
     config = request.app[RUNNER].config
     return web.json_response({"projects": sorted(config.projects), "default": bool(config.default)})
+
+
+def gauge(name: str, description: str, value: object, labels: str = "") -> list[str]:
+    return [f"# HELP {name} {description}", f"# TYPE {name} gauge", f"{name}{labels} {value}"]
+
+
+async def metrics(request: web.Request) -> web.Response:
+    runner = request.app[RUNNER]
+    lines = [
+        *gauge("claude_runner_info", "The running version.", 1, f'{{version="{VERSION}"}}'),
+        *gauge("claude_runner_slots", "Turns that can run at once (concurrency).", runner.config.concurrency),
+        *gauge("claude_runner_turns_running", "Turns running now.", runner.running),
+        *gauge("claude_runner_projects", "Projects with folders to work in.", len(runner.config.projects))
+    ]
+    return web.Response(text="\n".join(lines) + "\n", content_type="text/plain")
 
 
 def line(event: dict[str, Any]) -> bytes:
@@ -79,6 +96,7 @@ def make_app(runner: Runner) -> web.Application:
     app = web.Application(middlewares=[token_required])
     app[RUNNER] = runner
     app.router.add_get("/health", health)
+    app.router.add_get("/metrics", metrics)
     app.router.add_get("/projects", projects)
     app.router.add_post("/turns", turns)
     return app

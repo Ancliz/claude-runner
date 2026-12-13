@@ -97,6 +97,37 @@ start of the request. Check which one Home Assistant picks before relying on it.
 - A request has to be in a project the runner has folders for. With no project named or worked out
   from the notes, it asks which, unless `default` gives folders for no project.
 
+## Logs and metrics
+
+Neither ever has what was asked or answered.
+
+The runner logs to the console (the journal, under systemd), or wherever its `logging.json` says
+(see `config/logging.example.json`):
+
+| `event` | Level | Fields |
+| --- | --- | --- |
+| `started` | info | `projects`, `dropped_env`: the variables taken out before Claude Code starts |
+| `turn_started` | info | `project`, `resumed` |
+| `turn_finished` | info | `project`, `seconds`, `cost_usd`, `turns`, `tools`, `stop` |
+| `turn_failed` | warning | `project`, `seconds`, `reason` (`timeout`, the SDK's error, or how Claude Code stopped) |
+| `unauthorised` | warning | `path`: a request without the right token |
+
+`GET /metrics` gives its state for Prometheus: `claude_runner_info{version}`, `claude_runner_slots`,
+`claude_runner_turns_running` and `claude_runner_projects`. It runs on the host, not in Docker, so
+Alloy needs a scrape for it.
+
+The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code`:
+
+| `event` | Level | Fields |
+| --- | --- | --- |
+| `claude_code_queued` | info | `job`, `project`, `follow_up` |
+| `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
+| `runner_unavailable` | warning | `reason` |
+| `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |
+
+A failed turn fails its job, which the dispatcher logs as `failed` with `kind="claude_code"`. The
+dispatcher's Grafana dashboard has a Claude Code row built from these.
+
 ## Developing
 
 ```sh

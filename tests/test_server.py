@@ -63,3 +63,14 @@ def test_bad_requests_are_refused(tmp_path):
         return out
 
     assert call(tmp_path, steps) == [400, 400, 400, 400, 404, 404]
+
+
+def test_metrics_need_no_token_and_say_how_busy_it_is(tmp_path):
+    async def steps(http):
+        r = await http.get("/metrics")
+        return r.status, await r.text()
+
+    status, text = call(tmp_path, steps)
+    assert status == 200
+    assert "claude_runner_turns_running 0" in text and "claude_runner_slots 2" in text
+    assert "claude_runner_projects 1" in text and "render-box" not in text

@@ -59,6 +59,7 @@ class Runner:
         self.config = config
         self.client = client
         self.slots = asyncio.Semaphore(config.concurrency)
+        self.running = 0  # turns running now, for /metrics
 
     def options(self, project: str | None, resume: str | None) -> ClaudeAgentOptions:
         """Raises ConfigError for a project with no folders."""
@@ -85,47 +86,57 @@ class Runner:
         away, or cancelled the job) stops the turn."""
         options = self.options(project, resume)
         async with self.slots:
-            began = time.monotonic()
-            log.info("started a turn in %s%s", project or "no project", ", resuming" if resume else "",
-                     extra={"event": "turn_started", "project": project, "resumed": resume is not None})
-            client = self.client(options)
-            result: ResultMessage | None = None
-            tools = 0
+            self.running += 1
             try:
-                await client.connect()
-                await client.query(prompt)
-                async with asyncio.timeout(self.config.minutes * 60):
-                    async for message in client.receive_response():
-                        if isinstance(message, AssistantMessage):
-                            for block in message.content:
-                                if isinstance(block, ToolUseBlock):
-                                    tools += 1
-                                    yield {"event": "tool", "name": block.name}
-                        elif isinstance(message, ResultMessage):
-                            result = message
-            except TimeoutError:
-                await self.quietly(client.interrupt)
-                self.failed(project, began, "timeout")
-                raise RunnerError(f"it took longer than {self.config.minutes:g} minutes, so it was stopped") from None
-            except ClaudeSDKError as err:
-                self.failed(project, began, type(err).__name__)
-                raise RunnerError(f"Claude Code failed ({type(err).__name__})") from None
+                async for event in self.run(options, prompt, project, resume):
+                    yield event
             finally:
-                await self.quietly(client.disconnect)
-            if result is None:
-                self.failed(project, began, "no_result")
-                raise RunnerError("Claude Code ended without an answer")
-            seconds = round(time.monotonic() - began, 1)
-            fields = {"project": project, "seconds": seconds, "cost_usd": result.total_cost_usd,
-                      "turns": result.num_turns, "tools": tools, "stop": result.subtype}
-            if result.is_error or not (result.result or "").strip():
-                log.warning("a turn in %s ended with %s after %.0f s", project or "no project", result.subtype, seconds,
-                            extra={"event": "turn_failed", "reason": result.subtype, **fields})
-                raise RunnerError(stopped(result.subtype))
-            log.info("finished a turn in %s in %.0f s", project or "no project", seconds,
-                     extra={"event": "turn_finished", **fields})
-            yield {"event": "done", "text": result.result, "session": result.session_id,
-                   "cost_usd": result.total_cost_usd, "turns": result.num_turns, "seconds": seconds}
+                self.running -= 1
+
+    async def run(self, options: ClaudeAgentOptions, prompt: str, project: str | None,
+                  resume: str | None) -> AsyncIterator[dict[str, Any]]:
+        """The turn itself, once it has a slot."""
+        began = time.monotonic()
+        log.info("started a turn in %s%s", project or "no project", ", resuming" if resume else "",
+                 extra={"event": "turn_started", "project": project, "resumed": resume is not None})
+        client = self.client(options)
+        result: ResultMessage | None = None
+        tools = 0
+        try:
+            await client.connect()
+            await client.query(prompt)
+            async with asyncio.timeout(self.config.minutes * 60):
+                async for message in client.receive_response():
+                    if isinstance(message, AssistantMessage):
+                        for block in message.content:
+                            if isinstance(block, ToolUseBlock):
+                                tools += 1
+                                yield {"event": "tool", "name": block.name}
+                    elif isinstance(message, ResultMessage):
+                        result = message
+        except TimeoutError:
+            await self.quietly(client.interrupt)
+            self.failed(project, began, "timeout")
+            raise RunnerError(f"it took longer than {self.config.minutes:g} minutes, so it was stopped") from None
+        except ClaudeSDKError as err:
+            self.failed(project, began, type(err).__name__)
+            raise RunnerError(f"Claude Code failed ({type(err).__name__})") from None
+        finally:
+            await self.quietly(client.disconnect)
+        if result is None:
+            self.failed(project, began, "no_result")
+            raise RunnerError("Claude Code ended without an answer")
+        seconds = round(time.monotonic() - began, 1)
+        fields = {"project": project, "seconds": seconds, "cost_usd": result.total_cost_usd,
+                  "turns": result.num_turns, "tools": tools, "stop": result.subtype}
+        if result.is_error or not (result.result or "").strip():
+            log.warning("a turn in %s ended with %s after %.0f s", project or "no project", result.subtype, seconds,
+                        extra={"event": "turn_failed", "reason": result.subtype, **fields})
+            raise RunnerError(stopped(result.subtype))
+        log.info("finished a turn in %s in %.0f s", project or "no project", seconds,
+                 extra={"event": "turn_finished", **fields})
+        yield {"event": "done", "text": result.result, "session": result.session_id,
+               "cost_usd": result.total_cost_usd, "turns": result.num_turns, "seconds": seconds}
 
     def failed(self, project: str | None, began: float, reason: str) -> None:
         seconds = round(time.monotonic() - began, 1)
