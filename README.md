@@ -37,7 +37,11 @@ only the project, how long a turn took, what it cost and how it ended.
 
 ## Setting it up
 
-On the machine that runs the dispatcher:
+On the machine that runs the dispatcher, `./install.sh` does all of this, and is safe to run again to
+update: it installs or updates the environment, makes the config and the shared token if they're
+missing (stopping once for you to edit the config), installs the service and restarts it, and checks
+`/health`. `./install.sh --dispatcher` also rebuilds and restarts the dispatcher, which loads the
+plugin from `src/claude_code`, so run that after a change to the plugin. By hand:
 
 ```sh
 conda env create -p .venv -f environment.yml
