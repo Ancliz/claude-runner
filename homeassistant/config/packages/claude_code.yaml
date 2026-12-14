@@ -6,24 +6,21 @@ script:
   hand_to_claude_code:
     alias: Hand to Claude Code
     description: >-
-      Hands the user's request to Claude Code, which can read the household's code, configs and
-      machines and investigate. Use it when the request needs real digging rather than a quick
-      answer: finding out why something happens, debugging, looking into a fault, or planning work
-      on a project ("find out why the backups are slow", "look into why the render box keeps
-      restarting", "plan how to move the media library"). Claude Code says its answer aloud by
-      itself when it's done, which can take minutes, so say only what this returns. Not for
-      questions that only need an answer: ask_claude does those. Not for the house's devices.
+      Hands the request to Claude Code, which reads the household's code, configs and machines. Use
+      it for real digging: why something happens, debugging, or planning work on a project. Its
+      answer is spoken when it's done, so say only what this returns. Not for quick answers
+      (ask_claude) or devices.
     icon: mdi:console
     mode: parallel
     fields:
       request:
-        description: Exactly what the user said, word for word. Don't rephrase, summarise or add to it.
+        description: Exactly what the user said, word for word.
         required: true
         selector:
           text:
             multiline: true
       project:
-        description: The project it's about, only if the user named one. Otherwise leave it out.
+        description: The project, only if the user named one. Otherwise leave it out.
         selector:
           text:
     sequence:
