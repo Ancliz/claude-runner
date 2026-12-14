@@ -31,6 +31,7 @@ from dispatcher.jobs import Job, JobError
 from dispatcher.jobs.kinds import Kind, Outcome
 from dispatcher.notes import NotesError
 from dispatcher.notes.conversations import write_exchange
+from dispatcher.notes.index import RECALLED, recall_cutoff
 from dispatcher.plugins import PluginError
 from dispatcher.plugins.context import Context, Plugin
 from dispatcher.privacy import PrivacyGatewayError, same
@@ -447,9 +448,15 @@ class ClaudeCode(Plugin):
         and the request goes without them."""
         project = job["project"]
         try:
-            hits = self.ctx.index.search(project, gw.redact(request, save=False).text, limit=3)
-            given = session_notes.background(project, self.ctx.notes.state(project),
-                                             self.ctx.notes.latest_session(project), hits)
+            redacted = gw.redact(request, save=False).text
+            hits = self.ctx.index.search(project, redacted, limit=3)
+            latest = self.ctx.notes.latest_session(project)
+            known = {f"{project}/state", *(f"{project}/decisions/{h.name.removesuffix('.md')}" for h in hits)}
+            if latest is not None:
+                known.add(f"{project}/sessions/{latest[0].removesuffix('.md')}")
+            recalled = [note for note, _ in self.ctx.index.recall(redacted, before=recall_cutoff(), limit=RECALLED + len(known))
+                        if note.id not in known][:RECALLED]
+            given = session_notes.background(project, self.ctx.notes.state(project), latest, hits, recalled)
         except NotesError as err:
             self.log.warning("job %d goes without its notes: %s", job["id"], err,
                              extra={"event": "notes_error", "job": job["id"], "reason": str(err)})
@@ -457,7 +464,8 @@ class ClaudeCode(Plugin):
         if given is None:
             return request
         self.log.info("briefed job %d from %s's notes", job["id"], project,
-                      extra={"event": "briefed", "job": job["id"], "project": project, "decisions": len(hits)})
+                      extra={"event": "briefed", "job": job["id"], "project": project, "decisions": len(hits),
+                             "recalled": len(recalled)})
         return f"{gw.restore(given)}\n\n===\n\nThe request:\n\n{request}"
 
     def remember(self, job: Job, title: str, body: str, supersedes: str | None) -> str | None:

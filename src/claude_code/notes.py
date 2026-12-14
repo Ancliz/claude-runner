@@ -7,12 +7,15 @@ old transcript: state.md, the latest note's open threads and next step, and the 
 the first question."""
 
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 import yaml
 
+from dispatcher.notes.brief import recalled_section
 from dispatcher.notes.index import Hit
+from dispatcher.notes.memory import Item
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -124,10 +127,11 @@ def valid(summary: Any) -> dict[str, Any] | None:
     return s
 
 
-def background(project: str, state: str, latest: tuple[str, str] | None, hits: list[Hit]) -> str | None:
+def background(project: str, state: str, latest: tuple[str, str] | None, hits: list[Hit],
+               recalled: Sequence[Item] = ()) -> str | None:
     """What a new session's first turn is given before the request: where the project stands, where
-    the last session left off, and the decisions that match the request. All of it as stored,
-    redacted. None if the notes have nothing."""
+    the last session left off, the decisions that match the request, and earlier notes it clearly
+    refers to. All of it as stored, redacted. None if the notes have nothing."""
     parts: list[str] = []
     if state.strip():
         parts.append(f"Where the project {project} stands, from the household's notes:\n\n{state.strip()}")
@@ -141,4 +145,6 @@ def background(project: str, state: str, latest: tuple[str, str] | None, hits: l
     if hits:
         parts.append("Decisions made before that may bear on this:\n\n" + "\n\n---\n\n".join(
             f"Decision {hit.name[:4]}, made {hit.decided}:\n\n{hit.body.strip()[:2000]}" for hit in hits))
+    if recalled:
+        parts.append(recalled_section(recalled))
     return "\n\n===\n\n".join(parts) if parts else None

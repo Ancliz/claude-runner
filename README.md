@@ -192,7 +192,7 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
 | `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
 | `runner_unavailable` | warning | `reason` |
-| `briefed` | info | `job`, `project`, `decisions`: a session's first turn was given the project's notes |
+| `briefed` | info | `job`, `project`, `decisions`, `recalled`: a session's first turn was given the project's notes, and earlier notes its request refers to |
 | `session_noted`, `state_revised` | info | `project`, `file` or `chars`: the core's notes writer |
 | `session_note_failed` | warning | `project`, `reason`: nothing was written |
 | `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |

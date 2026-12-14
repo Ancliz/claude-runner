@@ -5,6 +5,7 @@ redacted; a follow-up resumes the session. All names are made up."""
 # pyright: reportOptionalSubscript=false
 
 import asyncio, logging, socket
+from datetime import datetime
 
 import pytest
 from aiohttp import web
@@ -12,7 +13,9 @@ from aiohttp import web
 import claude_code
 from claude_runner.runner import Runner
 from claude_runner.server import make_app
+from dispatcher.notes.conversations import write_exchange
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY
+from fake_embedder import FakeEmbedder
 from fakes import TOKEN, FakeClient, config, result, saved
 from support import answer, run_dispatcher, say, until
 
@@ -373,6 +376,24 @@ def test_a_new_session_starts_from_the_notes_with_the_names_put_back(tmp_path, r
     assert first.rstrip().endswith("where were we with the disk?")
     # Only a session's first turn is briefed: the rest resume it
     assert "Backs up" not in second
+
+
+def test_a_new_session_is_given_the_earlier_notes_its_request_refers_to(tmp_path, runner_port):
+    async def steps(d, fake):
+        d.index.embedder = FakeEmbedder()
+        (tmp_path / "notes" / "render-box" / "state.md").write_text("# Render box\n\nA box that renders.")
+        d.ready_gateway().redact("fileserver")  # so <HOST-1> is fileserver
+        write_exchange(d.notes, datetime(2026, 12, 1, 9, 0), 1, None, "are the fish lights on <HOST-1>",
+                       "Yes, <HOST-1> runs them.", "The lamp goes on at nine. " * 10)
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="what about the fish and their lights?")
+        await finished(d, d.jobs.latest()["id"])
+
+    with_runner(tmp_path, runner_port, steps)
+    first = FakeClient.made[0].prompts[0]
+    assert ("Earlier notes from the household's memory that this seems to refer to:\n\nAn earlier question and its "
+            "answer (conversations/2026-12-01#e0900, 2026-12-01):\n\nare the fish lights on fileserver") in first
+    assert "<HOST-1>" not in first and first.rstrip().endswith("what about the fish and their lights?")
 
 
 # Sessions started elsewhere: the CLI, an editor
