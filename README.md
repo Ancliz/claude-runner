@@ -87,6 +87,13 @@ Put `CLAUDE_RUNNER_TOKEN` in the dispatcher's `.env`, the same as the runner's. 
 two share, made up above, not an Anthropic key: keep the dispatcher's `ANTHROPIC_API_KEY` as it is. Then rebuild and
 restart the dispatcher. `GET /health` lists `claude_code` among the plugins once it loaded.
 
+The plugin also syncs the commits in the household's code into the memory, every 30 minutes and when
+a session closes, from `GET /commits`: every commit on every branch in each project's folders and in
+every repo under `repos` (in the config), apart from those under `repos_exclude`. They're redacted
+before they're kept, in `data/plugins/claude_code/commits.json`, and a session note lists what was
+committed in its project while it was open. A commit names the decision it carries out in a
+`Decision:` trailer (see the dispatcher's docs/notes.md, Commits).
+
 For the memory, put `CLAUDE_RUNNER_MEMORY_TOKEN`'s value (`install.sh` makes one) in the dispatcher's
 `.env` as `DISPATCH_MCP_TOKEN`, so the dispatcher serves `/mcp` and sessions can reach it.
 
@@ -191,6 +198,8 @@ The runner logs to the console (the journal, under systemd), or wherever its `lo
 | `turn_failed` | warning | `project`, `seconds`, `reason` (`timeout`, the SDK's error, or how Claude Code stopped) |
 | `unauthorised` | warning | `path`: a request without the right token |
 | `title_failed` | warning | `reason`: a session it started couldn't be titled |
+| `commits_read` | info | `commits`: commits read for `/commits` |
+| `git_failed` | warning | `reason`: git couldn't run, or took too long in a repo |
 
 `GET /metrics` gives its state for Prometheus: `claude_runner_info{version}`, `claude_runner_slots`,
 `claude_runner_turns_running` and `claude_runner_projects`. It runs on the host, not in Docker, so
@@ -210,6 +219,9 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | `session_noted`, `state_revised` | info | `project`, `file` or `chars`: the core's notes writer |
 | `session_note_failed` | warning | `project`, `reason`: nothing was written |
 | `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |
+| `commits_synced` | info | `read`, `changed`, `kept`: commits synced from the runner for the memory |
+| `commits_failed` | warning | `reason`: the commits couldn't be fetched, redacted (so none were kept), stored or indexed |
+| `commits_unreadable` | warning | `reason`: the kept commits couldn't be read, so they start again |
 
 A failed turn fails its job, which the dispatcher logs as `failed` with `kind="claude_code"`. The
 dispatcher's Grafana dashboard has a Claude Code row built from these.

@@ -2,12 +2,15 @@
 
 import asyncio, json, time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any, cast
 
 import aiohttp
 
 # How long the list of projects with folders is kept before it's asked for again
 PROJECTS_SECONDS = 60
+# Reading every repo's commits can take a while
+COMMITS_SECONDS = 120
 
 
 class RunnerUnavailable(Exception):
@@ -66,6 +69,23 @@ class RunnerClient:
             return []
         items = cast(list[Any], found)
         return [cast(dict[str, Any], i) for i in items if isinstance(i, dict) and isinstance(cast(dict[str, Any], i).get("session"), str)]
+
+    async def commits(self, since: datetime | None = None) -> list[dict[str, Any]]:
+        """The commits in the projects' repos, or those committed since `since`, as the runner reads
+        them (claude_runner.commits). Raises RunnerUnavailable."""
+        try:
+            async with asyncio.timeout(COMMITS_SECONDS):
+                params = {"since": since.isoformat()} if since else {}
+                async with self.http().get(f"{self.url}/commits", params=params) as response:
+                    if response.status != 200:
+                        raise RunnerUnavailable(f"the runner answered {response.status}")
+                    body = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise RunnerUnavailable(f"the runner can't be reached ({type(err).__name__})") from None
+        found: Any = cast(dict[str, Any], body).get("commits") if isinstance(body, dict) else None
+        if not isinstance(found, list):
+            return []
+        return [cast(dict[str, Any], c) for c in cast(list[Any], found) if isinstance(c, dict)]
 
     async def turn(self, prompt: str, project: str | None, resume: str | None,
                    schema: dict[str, Any] | None = None, fork: bool = False,

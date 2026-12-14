@@ -7,6 +7,8 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
     GET  /sessions {"sessions": [...]}: the most recent Claude Code sessions that may be continued,
                    wherever they were started (?limit=, default 10; see runner.Runner.sessions)
+    GET  /commits  {"commits": [...]}: every commit in the projects' repos, or with ?since= (an ISO
+                   time) those committed since (see commits.commits)
     POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null,
                     "schema": a JSON Schema for a structured answer, or null,
                     "fork": true to branch the resumed session, "title": a title for a new one}
@@ -15,11 +17,13 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
                    {"event": "error", "message": ...}. Closing the connection stops the turn."""
 
 import hmac, json, logging
+from datetime import datetime
 from typing import Any
 
 from aiohttp import web
 
 from claude_runner import VERSION
+from claude_runner.commits import commits as read_commits
 from claude_runner.config import ConfigError
 from claude_runner.runner import Runner, RunnerError
 
@@ -71,6 +75,15 @@ async def sessions(request: web.Request) -> web.Response:
     return web.json_response({"sessions": request.app[RUNNER].sessions(limit)})
 
 
+async def commits(request: web.Request) -> web.Response:
+    since = request.query.get("since")
+    try:
+        when = datetime.fromisoformat(since) if since else None
+    except ValueError:
+        return web.json_response({"error": "since must be an ISO time, like 2026-12-15T09:00"}, status=400)
+    return web.json_response({"commits": await read_commits(request.app[RUNNER].config, when)})
+
+
 def line(event: dict[str, Any]) -> bytes:
     return (json.dumps(event) + "\n").encode()
 
@@ -118,5 +131,6 @@ def make_app(runner: Runner) -> web.Application:
     app.router.add_get("/metrics", metrics)
     app.router.add_get("/projects", projects)
     app.router.add_get("/sessions", sessions)
+    app.router.add_get("/commits", commits)
     app.router.add_post("/turns", turns)
     return app

@@ -68,6 +68,13 @@ concurrency: 2
 # environment
 # memory_url: http://127.0.0.1:11437/mcp
 
+# Where the git repos are whose commits go in the household's memory, on top of the projects' folders:
+# every repo found under these, apart from those under repos_exclude (other people's software, say)
+# repos:
+#   - ~/repos
+# repos_exclude:
+#   - ~/repos/others
+
 # Taken out of the environment before Claude Code starts, on top of CLAUDE_RUNNER_TOKEN and Home
 # Assistant's tokens
 # drop_env: [SOME_SECRET]

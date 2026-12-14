@@ -73,17 +73,21 @@ def sections(text: str) -> dict[str, str]:
 
 def note(project: str | None, summary: dict[str, Any], opened: datetime, closed: datetime, thread: int | None,
          session: str | None, decisions: list[tuple[str, str]], unfiled: list[tuple[str, str]] | None = None,
-         exchanges: Sequence[tuple[str, str]] = ()) -> str:
+         exchanges: Sequence[tuple[str, str]] = (), commits: Sequence[tuple[str, str, str]] = ()) -> str:
     """The session note's Markdown. `decisions` are the proposed decisions' file names and titles;
     `unfiled`, the titles and bodies of decisions made in no project, which go in the note only;
     `exchanges`, its turns in the day's conversation logs, (id, question), each linked, or else the
-    days' logs are. All the text must already be redacted."""
+    days' logs are; `commits`, what was committed in the project while it was open, (repo, short hash,
+    subject), listed in the frontmatter as repo@hash for the index to link. All the text must already
+    be redacted."""
     front: dict[str, Any] = {**({"project": project} if project else {}), "date": opened.date(),
                              "opened": f"{opened:%H:%M}", "closed": f"{closed:%H:%M}"}
     if thread is not None:
         front["conversation"] = thread
     if session:
         front["session"] = session
+    if commits:
+        front["commits"] = [f"{repo}@{short}" for repo, short, _ in commits]
     parts = [f"---\n{yaml.safe_dump(front, sort_keys=False, allow_unicode=True)}---",
              f"# {summary['title'].strip()}",
              f"**Goal:** {summary['goal'].strip()}"]
@@ -96,6 +100,9 @@ def note(project: str | None, summary: dict[str, Any], opened: datetime, closed:
             f"- **{title.strip()}:** {' '.join(body.split())}" for title, body in unfiled))
     parts.append("## Open threads\n\n" + bullets(summary["open_threads"], "None."))
     parts.append(f"## Next step\n\n{summary['next_step'].strip() or 'None.'}")
+    if commits:
+        parts.append("## Commits\n\n" + "\n".join(f"- `{short}` {' '.join(subject.split())} ({repo})"
+                                                    for repo, short, subject in commits))
     if exchanges:
         here = f"{project}/{SESSIONS}/note" if project else f"{SESSIONS}/note"  # only its folder matters
         parts.append("## Conversation\n\n" + "\n".join(

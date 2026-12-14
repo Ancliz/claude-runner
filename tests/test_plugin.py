@@ -16,7 +16,7 @@ from claude_runner.server import make_app
 from dispatcher.notes.conversations import write_exchange
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY
 from fake_embedder import FakeEmbedder
-from fakes import TOKEN, FakeClient, config, result, saved
+from fakes import TOKEN, FakeClient, config, repo, result, saved
 from support import answer, run_dispatcher, say, until
 
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyb2JpbiJ9.c2lnbmF0dXJlLWhlcmU"
@@ -311,6 +311,7 @@ def test_a_closed_session_is_written_up_in_the_notes(tmp_path, runner_port):
         await say(d, action="claude_code_session", project="render-box")
         await say(d, action="ask", request="why is fileserver slow?")
         await finished(d, d.jobs.latest()["id"])
+        repo(tmp_path / "work" / "render-box", "Clear fileserver's cache weekly")  # while it's open
         closed = await say(d, action="claude_code_done")
         await until(lambda: not plugin_of(d).writing)
         return closed
@@ -333,6 +334,9 @@ def test_a_closed_session_is_written_up_in_the_notes(tmp_path, runner_port):
     first, second = (p.read_text() for p in sorted((root / "decisions").glob("*.md")))
     assert f"Proposed in [the conversation](../conversations/{turn.group(1)}.md#^{turn.group(2)})." in first
     assert f"Proposed in [the work session](../sessions/{note.name})." in second
+    # What was committed while it was open
+    short = re.search(r"commits:\n- render-box@([0-9a-f]{12})\n", text)
+    assert short and f"## Commits\n\n- `{short.group(1)}` Clear <HOST-1>'s cache weekly (render-box)" in text
     # Everything written is fully redacted
     decisions = sorted((root / "decisions").glob("*.md"))
     state = (root / "state.md").read_text()
@@ -400,6 +404,26 @@ def test_a_new_session_is_given_the_earlier_notes_its_request_refers_to(tmp_path
     assert ("Earlier notes from the household's memory that this seems to refer to:\n\nAn earlier question and its "
             "answer (conversations/2026-12-01#e0900, 2026-12-01):\n\nare the fish lights on fileserver") in first
     assert "<HOST-1>" not in first and first.rstrip().endswith("what about the fish and their lights?")
+
+
+def test_the_projects_commits_go_in_the_memory_redacted_and_linked_to_decisions(tmp_path, runner_port):
+    async def steps(d, fake):
+        decisions = tmp_path / "notes" / "render-box" / "decisions"
+        decisions.mkdir()
+        (decisions / "0001-clear-the-cache.md").write_text(
+            "---\nproject: render-box\ndate: 2026-12-04\nstatus: accepted\n---\n# Clear the cache weekly\n\nIt fills.")
+        repo(tmp_path / "work" / "render-box", "Clear fileserver's cache weekly\n\nDecision: 0001")
+        await plugin_of(d).sync_commits()
+        found = await d.toolbox.use("search_memory", {"query": "clear the cache", "kind": "commit"})
+        [commit] = d.index.find("cache", kinds=["commit"])
+        return found.text, commit, d.index.links(commit.id)
+
+    found, commit, (out, _) = with_runner(tmp_path, runner_port, steps)
+    assert commit.title == "Clear <HOST-1>'s cache weekly" and commit.project == "render-box"
+    assert [i.id for i in out] == ["render-box/decisions/0001-clear-the-cache"]
+    assert f"{commit.id} (commit in render-box, " in found and "Clear fileserver's cache weekly" in found  # names back
+    kept = (tmp_path / "plugins" / "claude_code" / "commits.json").read_text()
+    assert "fileserver" not in kept and "<HOST-1>" in kept
 
 
 # Sessions started elsewhere: the CLI, an editor

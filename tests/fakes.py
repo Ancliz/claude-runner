@@ -1,6 +1,6 @@
 """A fake Claude Agent SDK client, and a config, for the tests. All names are made up."""
 
-import asyncio
+import asyncio, subprocess
 from typing import Any
 
 import time
@@ -82,3 +82,20 @@ class FakeStore:
 
     def rename(self, session: str, title: str, cwd: str) -> None:
         self.renamed.append((session, title, cwd))
+
+
+def git(folder, *args, when=None):
+    env = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_NAME": "Test",
+           "GIT_COMMITTER_EMAIL": "test@example.invalid", "PATH": "/usr/bin:/bin", "HOME": str(folder)}
+    if when:
+        env |= {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+    subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, env=env)
+
+
+def repo(folder, *messages, when=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    git(folder, "init", "-q", "-b", "main")
+    for i, message in enumerate(messages):
+        (folder / f"f{i}.txt").write_text(message)
+        git(folder, "add", ".")
+        git(folder, "commit", "-q", "-m", message, when=when)

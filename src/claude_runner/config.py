@@ -48,6 +48,10 @@ class Config:
     drop_env: list[str] = field(default_factory=lambda: list(DROP_ENV))
     external: list[str] = field(default_factory=list[str])
     memory_url: str = MEMORY_URL
+    # Where to find the git repos whose commits go in the memory, on top of the projects' folders, and
+    # folders under them to leave out, such as other people's software
+    repos: list[str] = field(default_factory=list[str])
+    repos_exclude: list[str] = field(default_factory=list[str])
     memory_token: str = ""  # CLAUDE_RUNNER_MEMORY_TOKEN, the dispatcher's DISPATCH_MCP_TOKEN; "" for no memory
 
     def allows(self, cwd: str | None) -> bool:
@@ -112,7 +116,7 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         raise ConfigError("the config must be a mapping")
     raw = cast(dict[str, Any], raw)
     known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
-             "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url"}
+             "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url", "repos", "repos_exclude"}
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
@@ -165,7 +169,9 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         drop_env=sorted(set(strings(raw.get("drop_env"), "drop_env")) | set(DROP_ENV)),
         external=folders(raw.get("external"), "external"),
         memory_url=memory_url,
-        memory_token=memory_token
+        memory_token=memory_token,
+        repos=folders(raw.get("repos"), "repos"),
+        repos_exclude=[os.path.normpath(os.path.expanduser(p)) for p in strings(raw.get("repos_exclude"), "repos_exclude")]
     )
 
 

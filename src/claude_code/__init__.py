@@ -42,6 +42,7 @@ from dispatcher.voice.commands import Reply, carries_on
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY, spoken_list
 
 from claude_code import notes as session_notes
+from claude_code.commits import CommitStore
 from claude_code.runner_client import RunnerClient, RunnerUnavailable
 from claude_code.session import STATUS, Session, for_session, pick
 
@@ -52,6 +53,8 @@ FOLLOW_SECONDS = 30 * 60
 
 # How often open sessions are checked for quiet
 WATCH_SECONDS = 60
+# How often the commits are synced from the runner, for the memory
+SYNC_MINUTES = 30
 
 # The longest a turn may take here, whatever the runner's own cap
 TURN_MINUTES = float(os.environ.get("CLAUDE_CODE_MINUTES", "30"))
@@ -114,16 +117,56 @@ class ClaudeCode(Plugin):
         self.locks: dict[int, asyncio.Lock] = {}  # by thread: a session's turns run one at a time
         self.watcher: asyncio.Task[None] | None = None
         self.writing: set[asyncio.Task[None]] = set()  # sessions being written up
+        self.commits = CommitStore(os.path.join(ctx.data, "commits.json"), ctx.notes.projects, self.log)
+        ctx.index.add_source("commits", self.commits.items, self.commits.signature)
+        self.syncing = asyncio.Lock()
+        self.syncer: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         self.watcher = asyncio.create_task(self.watch(), name="claude-code-sessions")
+        self.syncer = asyncio.create_task(self.keep_syncing(), name="claude-code-commits")
 
     async def stop(self) -> None:
-        for task in [*([self.watcher] if self.watcher else []), *self.writing]:
+        for task in [*([self.watcher] if self.watcher else []), *([self.syncer] if self.syncer else []), *self.writing]:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await self.runner.close()
+
+    async def keep_syncing(self) -> None:
+        while True:
+            await self.sync_commits()
+            await asyncio.sleep(SYNC_MINUTES * 60)
+
+    async def sync_commits(self) -> None:
+        """Get what's been committed since the last sync from the runner, keep it redacted, and build
+        the index with it, in a thread. A problem is logged, and what was kept stays."""
+        async with self.syncing:
+            try:
+                found = await self.runner.commits(self.commits.since())
+                changed = self.commits.merge(found, self.ctx.gateway(), datetime.now().astimezone())
+            except RunnerUnavailable as err:
+                self.log.warning("couldn't get the commits: %s", err, extra={"event": "commits_failed", "reason": str(err)})
+                return
+            except PrivacyGatewayError as err:
+                self.log.warning("kept no commits, since they can't be redacted: %s", err,
+                                 extra={"event": "commits_failed", "reason": str(err)})
+                return
+            except OSError as err:
+                self.log.warning("couldn't keep the commits: %s", err, extra={"event": "commits_failed", "reason": str(err)})
+                return
+            self.log.info("synced %d commit(s), %d new or changed, %d kept", len(found), changed, len(self.commits.commits),
+                          extra={"event": "commits_synced", "read": len(found), "changed": changed,
+                                 "kept": len(self.commits.commits)})
+            if changed:
+                await asyncio.to_thread(self.build_index)
+
+    def build_index(self) -> None:
+        try:
+            self.ctx.index.connect().close()
+        except Exception as err:
+            self.log.warning("couldn't build the notes index with the commits: %s", err,
+                             extra={"event": "commits_failed", "reason": str(err)})
 
     async def watch(self) -> None:
         """Once a minute: an open session loses the focus, or closes, after its quiet time. While a
@@ -209,6 +252,7 @@ class ClaudeCode(Plugin):
             summary = session_notes.valid(done.get("structured") if done else None)
             if summary is None:
                 raise ValueError("the summary didn't have what a note needs")
+            await self.sync_commits()  # so the note has what was committed while it was open
             self.write_notes(session, summary, resume, state)
         except (RunnerUnavailable, NotesError, PrivacyGatewayError, TimeoutError, ValueError) as err:
             self.log.warning("couldn't write up the Claude Code session on %s: %s", project, err,
@@ -250,7 +294,7 @@ class ClaudeCode(Plugin):
         cleaned = {**summary, "title": title, "goal": goal, "next_step": next_step, "findings": findings,
                    "open_threads": threads}
         text = session_notes.note(project, cleaned, session.began, today, session.thread, resume, proposed,
-                                  exchanges=session.exchanges)
+                                  exchanges=session.exchanges, commits=self.commits.made(project, session.began))
         name = self.ctx.notes.write_session(project, session.began, title, text)
         note = f"{project}/{SESSIONS}/{name.removesuffix('.md')}"
         self.link_notes([*((f"{project}/decisions/{n.removesuffix('.md')}", note, "the work session") for n, _ in proposed),

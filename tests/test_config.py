@@ -1,5 +1,7 @@
 """The runner's config: what it takes, and what it refuses."""
 
+import os
+
 import pytest
 
 from claude_runner.config import EDITING, ConfigError, parse
@@ -47,6 +49,13 @@ def test_the_memory_is_where_the_dispatcher_serves_it_and_its_token_comes_from_t
     c = parse({"memory_url": "http://172.17.0.2:11437/mcp"}, "t", "m")
     assert (c.memory_url, c.memory_token) == ("http://172.17.0.2:11437/mcp", "m")
     assert {"CLAUDE_RUNNER_MEMORY_TOKEN", "DISPATCH_MCP_TOKEN"} <= set(c.drop_env)
+
+
+def test_repos_folders_must_be_there_but_excluded_ones_needn_t_be(tmp_path):
+    c = parse({"repos": [str(tmp_path)], "repos_exclude": ["~/repos/others"]}, "t")
+    assert c.repos == [str(tmp_path)] and c.repos_exclude == [os.path.expanduser("~/repos/others")]
+    with pytest.raises(ConfigError, match="repos"):
+        parse({"repos": ["/no/such/folder/anywhere"]}, "t")
 
 
 def test_a_project_without_folders_is_refused(tmp_path):
