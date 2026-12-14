@@ -45,6 +45,8 @@ class Session:
     last: float = field(default_factory=time.monotonic)  # when something was last said to it, or it answered
     running: set[int] = field(default_factory=set[int])  # its jobs not yet finished
     turns: list[int] = field(default_factory=list[int])  # its jobs, in order
+    # Its turns' exchanges in the day's conversation logs, (id, question), for its note to link to
+    exchanges: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     began: datetime = field(default_factory=datetime.now)  # when it opened, for its note
 
     def touch(self) -> None:

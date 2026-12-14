@@ -4,7 +4,7 @@ redacted; a follow-up resumes the session. All names are made up."""
 
 # pyright: reportOptionalSubscript=false
 
-import asyncio, logging, socket
+import asyncio, logging, re, socket
 from datetime import datetime
 
 import pytest
@@ -327,6 +327,12 @@ def test_a_closed_session_is_written_up_in_the_notes(tmp_path, runner_port):
     for heading in ("## Findings", "## Decisions", "## Open threads", "## Next step", "## Conversation"):
         assert heading in text
     assert "session: session-1" in text and "(../decisions/0002-" in text
+    # The note links its turn in the day's log; the turn's decision cites the turn, the session's cites the note
+    turn = re.search(r"## Conversation\n\n- \[why is <HOST-1> slow\?\]\(\.\./conversations/(\d{4}-\d\d-\d\d)\.md#\^(e\d{4})\)", text)
+    assert turn
+    first, second = (p.read_text() for p in sorted((root / "decisions").glob("*.md")))
+    assert f"Proposed in [the conversation](../conversations/{turn.group(1)}.md#^{turn.group(2)})." in first
+    assert f"Proposed in [the work session](../sessions/{note.name})." in second
     # Everything written is fully redacted
     decisions = sorted((root / "decisions").glob("*.md"))
     state = (root / "state.md").read_text()

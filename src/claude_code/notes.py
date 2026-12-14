@@ -15,7 +15,9 @@ import yaml
 
 from dispatcher.notes.brief import recalled_section
 from dispatcher.notes.index import Hit
+from dispatcher.notes.links import href
 from dispatcher.notes.memory import Item
+from dispatcher.notes.repo import SESSIONS
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -70,10 +72,12 @@ def sections(text: str) -> dict[str, str]:
 
 
 def note(project: str | None, summary: dict[str, Any], opened: datetime, closed: datetime, thread: int | None,
-         session: str | None, decisions: list[tuple[str, str]], unfiled: list[tuple[str, str]] | None = None) -> str:
+         session: str | None, decisions: list[tuple[str, str]], unfiled: list[tuple[str, str]] | None = None,
+         exchanges: Sequence[tuple[str, str]] = ()) -> str:
     """The session note's Markdown. `decisions` are the proposed decisions' file names and titles;
-    `unfiled`, the titles and bodies of decisions made in no project, which go in the note only. All
-    the text in `summary` must already be redacted."""
+    `unfiled`, the titles and bodies of decisions made in no project, which go in the note only;
+    `exchanges`, its turns in the day's conversation logs, (id, question), each linked, or else the
+    days' logs are. All the text must already be redacted."""
     front: dict[str, Any] = {**({"project": project} if project else {}), "date": opened.date(),
                              "opened": f"{opened:%H:%M}", "closed": f"{closed:%H:%M}"}
     if thread is not None:
@@ -92,9 +96,14 @@ def note(project: str | None, summary: dict[str, Any], opened: datetime, closed:
             f"- **{title.strip()}:** {' '.join(body.split())}" for title, body in unfiled))
     parts.append("## Open threads\n\n" + bullets(summary["open_threads"], "None."))
     parts.append(f"## Next step\n\n{summary['next_step'].strip() or 'None.'}")
-    days = sorted({opened.date(), closed.date()})
-    parts.append("## Conversation\n\n" + "\n".join(
-        f"- [{day:%A} {day.day} {day:%B}](../conversations/{day:%Y-%m-%d}.md)" for day in days))
+    if exchanges:
+        here = f"{project}/{SESSIONS}/note" if project else f"{SESSIONS}/note"  # only its folder matters
+        parts.append("## Conversation\n\n" + "\n".join(
+            f"- [{re.sub(r'[][]', '', ' '.join(question.split()))[:120]}]({href(here, id)})" for id, question in exchanges))
+    else:
+        days = sorted({opened.date(), closed.date()})
+        parts.append("## Conversation\n\n" + "\n".join(
+            f"- [{day:%A} {day.day} {day:%B}](../conversations/{day:%Y-%m-%d}.md)" for day in days))
     if session:
         where = "the project's folder" if project else "the folder it ran in"
         parts.append(f"## Carry on\n\nAt the keyboard, in {where}: `claude --resume {session}`. It's also in "

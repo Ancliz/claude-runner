@@ -32,6 +32,8 @@ from dispatcher.jobs.kinds import Kind, Outcome
 from dispatcher.notes import NotesError
 from dispatcher.notes.conversations import write_exchange
 from dispatcher.notes.index import RECALLED, recall_cutoff
+from dispatcher.notes.links import cite, relate
+from dispatcher.notes.repo import SESSIONS
 from dispatcher.plugins import PluginError
 from dispatcher.plugins.context import Context, Plugin
 from dispatcher.privacy import PrivacyGatewayError, same
@@ -231,8 +233,9 @@ class ClaudeCode(Plugin):
             # Decisions and state.md belong to a project: in no project, the decisions go in the note only
             text = session_notes.note(None, {**summary, "title": title, "goal": goal, "next_step": next_step,
                                              "findings": findings, "open_threads": threads},
-                                      session.began, today, session.thread, resume, [], decided)
-            self.ctx.notes.write_session(None, session.began, title, text)
+                                      session.began, today, session.thread, resume, [], decided, session.exchanges)
+            name = self.ctx.notes.write_session(None, session.began, title, text)
+            self.link_notes([(f"{SESSIONS}/{name.removesuffix('.md')}", None, "")])
             return
         for heading, body in decided:
             name = self.ctx.notes.write_decision(project, heading, body, None, f"session {resume[:8]}", today.date())
@@ -246,8 +249,12 @@ class ClaudeCode(Plugin):
             self.ctx.notes.write_state(project, revised)
         cleaned = {**summary, "title": title, "goal": goal, "next_step": next_step, "findings": findings,
                    "open_threads": threads}
-        text = session_notes.note(project, cleaned, session.began, today, session.thread, resume, proposed)
-        self.ctx.notes.write_session(project, session.began, title, text)
+        text = session_notes.note(project, cleaned, session.began, today, session.thread, resume, proposed,
+                                  exchanges=session.exchanges)
+        name = self.ctx.notes.write_session(project, session.began, title, text)
+        note = f"{project}/{SESSIONS}/{name.removesuffix('.md')}"
+        self.link_notes([*((f"{project}/decisions/{n.removesuffix('.md')}", note, "the work session") for n, _ in proposed),
+                         (note, None, "")])
 
     async def open_session(self, body: dict[str, Any]) -> Reply:
         target = body.get("project")
@@ -433,8 +440,12 @@ class ClaudeCode(Plugin):
             proposed = self.remember(job, memory.title, memory.body, memory.supersedes)
         if proposed:
             full += f"\n\n*(Proposed as decision {project}/{proposed}, for review.)*"
-        if self.ctx.args.conversations:
-            self.log_exchange(job, sent, said, kept, proposed)
+        exchange = self.log_exchange(job, sent, said, kept, proposed) if self.ctx.args.conversations else None
+        session = self.session
+        if exchange is not None and session is not None and job_id in session.turns:
+            session.exchanges.append((exchange, sent))
+        if proposed and project:
+            self.link_notes([(f"{project}/decisions/{proposed.removesuffix('.md')}", exchange, "the conversation")], job_id)
         self.log.info("job %d answered by Claude Code%s", job_id, ", resumed" if resume else "",
                       extra={"event": "claude_code_answered", "job": job_id, "project": project,
                              "resumed": resume is not None, "seconds": done.get("seconds"),
@@ -479,14 +490,29 @@ class ClaudeCode(Plugin):
                              extra={"event": "memory_failed", "job": job["id"], "reason": str(err)})
             return None
 
-    def log_exchange(self, job: Job, question: str, say: str, answer: str, proposed: str | None) -> None:
-        """Add the exchange to the day's conversation log. All of it is already fully redacted."""
+    def log_exchange(self, job: Job, question: str, say: str, answer: str, proposed: str | None) -> str | None:
+        """Add the exchange to the day's conversation log, and return its id. All of it is already
+        fully redacted."""
         try:
-            write_exchange(self.ctx.notes, datetime.now(), job["thread"], job["project"], question, say, answer,
-                           proposed)
+            return write_exchange(self.ctx.notes, datetime.now(), job["thread"], job["project"], question, say, answer,
+                                  proposed)
         except NotesError as err:
             self.log.warning("couldn't log job %d's exchange: %s", job["id"], err,
                              extra={"event": "conversation_log_failed", "job": job["id"], "reason": str(err)})
+            return None
+
+    def link_notes(self, notes: list[tuple[str, str | None, str]], job: int | None = None) -> None:
+        """For each (note, source, words): say in the note, a decision, where it came from, the note
+        `source` if there is one, and give the note its related block; a note with no words is only
+        related. A problem is logged, and the rest still stand."""
+        for note, source, words in notes:
+            try:
+                if source is not None and words:
+                    cite(self.ctx.notes, note, source, words)
+                relate(self.ctx.notes, self.ctx.index, note)
+            except NotesError as err:
+                self.log.warning("couldn't link %s: %s", note, err,
+                                 extra={"event": "links_failed", "job": job, "note": note, "reason": str(err)})
 
     # The voice action
 

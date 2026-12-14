@@ -153,8 +153,10 @@ closes, it sums itself up in one more turn, and the plugin writes to the notes r
 left uncommitted for you to review:
 
 - a session note, `<project>/sessions/YYYY-MM-DD-HHMM-slug.md`: the goal, findings, proposed
-  decisions, open threads and the next step, with links to the decisions and the day's log
-- each decision it settled, proposed for review (`status: proposed`)
+  decisions, open threads and the next step, with links to the decisions and to each turn's exchange
+  in the day's log, and a related block of the notes most like it (see the dispatcher's
+  docs/notes.md, Links)
+- each decision it settled, proposed for review (`status: proposed`), saying it came from the session
 - a revised `state.md`, so `git diff` shows what the session changed
 
 The next session in that project, or a one-off request, starts from the notes rather than an old
