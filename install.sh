@@ -6,8 +6,9 @@
 #                              from src/claude_code, so a change to the plugin needs this
 #
 # First run: it copies config/runner.example.yaml to ~/.config/claude-runner/runner.yaml and stops, for
-# you to edit it; it makes the shared token in ~/.config/claude-runner/env, which the dispatcher's .env
-# needs too (CLAUDE_RUNNER_TOKEN, the same value).
+# you to edit it; it makes the shared tokens in ~/.config/claude-runner/env, which the dispatcher's .env
+# needs too: CLAUDE_RUNNER_TOKEN, the same value, and CLAUDE_RUNNER_MEMORY_TOKEN's value as
+# DISPATCH_MCP_TOKEN, for sessions to reach the household's memory.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,7 +18,7 @@ DISPATCHER=0
 for arg in "$@"; do
     case "$arg" in
         --dispatcher) DISPATCHER=1 ;;
-        -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -41,6 +42,10 @@ fi
 if [ ! -f "$CONFIG/env" ]; then
     (umask 077 && printf 'CLAUDE_RUNNER_TOKEN=%s\n' "$(openssl rand -hex 32)" > "$CONFIG/env")
     echo "Made the shared token in $CONFIG/env. Put the same CLAUDE_RUNNER_TOKEN in the dispatcher's .env."
+fi
+if ! grep -q '^CLAUDE_RUNNER_MEMORY_TOKEN=' "$CONFIG/env"; then
+    printf 'CLAUDE_RUNNER_MEMORY_TOKEN=%s\n' "$(openssl rand -hex 32)" >> "$CONFIG/env"
+    echo "Made the memory's token in $CONFIG/env. Put its value in the dispatcher's .env as DISPATCH_MCP_TOKEN."
 fi
 chmod 600 "$CONFIG/env"
 

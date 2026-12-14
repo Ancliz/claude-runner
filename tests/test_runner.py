@@ -5,7 +5,7 @@ import asyncio, logging
 
 import pytest
 
-from claude_runner.config import ConfigError
+from claude_runner.config import MEMORY_TOOLS, ConfigError
 from claude_runner.runner import VOICE, Runner, RunnerError
 from fakes import FakeClient, FakeStore, config, result, saved
 
@@ -30,6 +30,7 @@ def test_a_turn_runs_read_only_in_the_projects_folders(tmp_path):
     assert o.permission_mode == "dontAsk"
     assert "Edit" in o.disallowed_tools and "Write" in o.disallowed_tools
     assert o.system_prompt == {"type": "preset", "preset": "claude_code", "append": VOICE}
+    assert o.mcp_servers == {} and not set(MEMORY_TOOLS) & set(o.allowed_tools)  # no memory without its token
     assert client.prompts == ["why is the render box slow?"]
     assert client.steps == ["connect", "disconnect"]
 
@@ -152,3 +153,13 @@ def test_a_new_session_is_titled(tmp_path):
 
     asyncio.run(main())
     assert store.renamed == [("session-1", "Voice: why is it slow?", str(tmp_path / "render-box"))]
+
+
+def test_with_the_memory_s_token_a_session_has_the_memory_and_its_tools(tmp_path):
+    made = []
+    runner = Runner(config(tmp_path, memory_token="memory-token"), lambda options: made.append(FakeClient(options)) or made[-1])
+    turn(runner)
+    o = made[0].options
+    assert o.mcp_servers == {"memory": {"type": "http", "url": "http://127.0.0.1:11437/mcp",
+                                        "headers": {"Authorization": "Bearer memory-token"}}}
+    assert o.allowed_tools[-4:] == MEMORY_TOOLS and len(set(o.allowed_tools)) == len(o.allowed_tools)

@@ -63,6 +63,11 @@ minutes: 20
 # Turns run at once
 concurrency: 2
 
+# The dispatcher's memory server, as sessions reach it from this machine. Sessions get it, with its
+# tools allowed, when CLAUDE_RUNNER_MEMORY_TOKEN (the dispatcher's DISPATCH_MCP_TOKEN) is in the
+# environment
+# memory_url: http://127.0.0.1:11437/mcp
+
 # Taken out of the environment before Claude Code starts, on top of CLAUDE_RUNNER_TOKEN and Home
 # Assistant's tokens
 # drop_env: [SOME_SECRET]

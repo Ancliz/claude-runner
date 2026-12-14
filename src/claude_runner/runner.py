@@ -10,10 +10,10 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, ResultMessage,
-                              SDKSessionInfo, get_session_info, list_sessions, rename_session,
+                              McpServerConfig, SDKSessionInfo, get_session_info, list_sessions, rename_session,
                               ToolUseBlock)
 
-from claude_runner.config import EDITING, Config, ConfigError
+from claude_runner.config import EDITING, MEMORY_TOOLS, Config, ConfigError
 
 log = logging.getLogger("claude_runner")
 
@@ -126,6 +126,11 @@ class Runner:
         """Raises ConfigError for a project with no folders, or a session that can't be resumed."""
         c = self.config
         where = self.where(project, resume)
+        memory: dict[str, McpServerConfig] = {}
+        allowed = list(c.allowed_tools)
+        if c.memory_token:
+            memory["memory"] = {"type": "http", "url": c.memory_url, "headers": {"Authorization": f"Bearer {c.memory_token}"}}
+            allowed += [tool for tool in MEMORY_TOOLS if tool not in allowed]
         return ClaudeAgentOptions(
             cwd=where[0],
             add_dirs=list(where[1:]),
@@ -133,7 +138,8 @@ class Runner:
             fork_session=fork and resume is not None,
             model=c.model,
             permission_mode="dontAsk",
-            allowed_tools=list(c.allowed_tools),
+            allowed_tools=allowed,
+            mcp_servers=memory,
             # Refused here as well as in the config, whatever made it
             disallowed_tools=sorted(set(c.disallowed_tools) | set(EDITING)),
             setting_sources=c.setting_sources,  # pyright: ignore[reportArgumentType]

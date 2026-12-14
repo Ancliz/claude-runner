@@ -22,7 +22,12 @@ it may run is `allowed_tools` in the config, in Claude Code's permission syntax;
 allowed is refused, since there's no one at the keyboard to ask. Each turn has a time cap (`minutes`)
 and, with an API key, a budget (`budget_usd`).
 
-The runner takes `CLAUDE_RUNNER_TOKEN`, `ANTHROPIC_API_KEY` and Home Assistant's tokens out of its
+With `CLAUDE_RUNNER_MEMORY_TOKEN` in its environment, each session also has the household's memory:
+the dispatcher's MCP server (`memory_url`, `http://127.0.0.1:11437/mcp` by default), with its four
+tools allowed: `search_memory`, `read_memory`, `link_memory` and `propose_decision`. The last two
+write to the notes, fully redacted and uncommitted for review (see the dispatcher's docs/notes.md).
+
+The runner takes `CLAUDE_RUNNER_TOKEN`, the memory's token, `ANTHROPIC_API_KEY` and Home Assistant's tokens out of its
 environment before Claude Code starts, so a session has none of them, and Claude Code signs in as you
 (on the subscription) rather than billing the API key. Keep Home Assistant's host in `disallowed_tools`. On this
 machine that's a rule, not a wall: a container would make it one.
@@ -81,6 +86,9 @@ services:
 Put `CLAUDE_RUNNER_TOKEN` in the dispatcher's `.env`, the same as the runner's. It's a password the
 two share, made up above, not an Anthropic key: keep the dispatcher's `ANTHROPIC_API_KEY` as it is. Then rebuild and
 restart the dispatcher. `GET /health` lists `claude_code` among the plugins once it loaded.
+
+For the memory, put `CLAUDE_RUNNER_MEMORY_TOKEN`'s value (`install.sh` makes one) in the dispatcher's
+`.env` as `DISPATCH_MCP_TOKEN`, so the dispatcher serves `/mcp` and sessions can reach it.
 
 ### Home Assistant
 

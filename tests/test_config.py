@@ -32,11 +32,21 @@ def test_home_is_expanded(tmp_path, monkeypatch):
     ({"allowed_tools": ["Read", "Edit"]}, "t", "worktree"),
     ({"allowed_tools": ["Write(src/**)"]}, "t", "worktree"),
     ({"minutes": 0}, "t", "above 0"),
-    ({"concurrency": "lots"}, "t", "number")
+    ({"concurrency": "lots"}, "t", "number"),
+    ({"memory_url": "127.0.0.1:11437/mcp"}, "t", "memory_url"),
+    ({"memory_url": 5}, "t", "memory_url")
 ])
 def test_a_bad_config_is_refused(raw, token, error):
     with pytest.raises(ConfigError, match=error):
         parse(raw, token)
+
+
+def test_the_memory_is_where_the_dispatcher_serves_it_and_its_token_comes_from_the_environment():
+    c = parse({}, "t")
+    assert (c.memory_url, c.memory_token) == ("http://127.0.0.1:11437/mcp", "")
+    c = parse({"memory_url": "http://172.17.0.2:11437/mcp"}, "t", "m")
+    assert (c.memory_url, c.memory_token) == ("http://172.17.0.2:11437/mcp", "m")
+    assert {"CLAUDE_RUNNER_MEMORY_TOKEN", "DISPATCH_MCP_TOKEN"} <= set(c.drop_env)
 
 
 def test_a_project_without_folders_is_refused(tmp_path):

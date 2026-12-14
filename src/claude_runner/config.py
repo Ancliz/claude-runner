@@ -1,6 +1,6 @@
 """The runner's config: where it listens, the token the dispatcher sends, which folders each project
-works in, and what a session may do. Read from a YAML file (see config/runner.example.yaml); the
-token comes from the environment, so it isn't in the file."""
+works in, what a session may do, and where the household's memory is. Read from a YAML file (see
+config/runner.example.yaml); the tokens come from the environment, so they aren't in the file."""
 
 import os
 from dataclasses import dataclass, field
@@ -14,7 +14,13 @@ READ_ONLY = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
 EDITING = ["Edit", "Write", "NotebookEdit"]
 # Taken out of the runner's environment before Claude Code starts, so a session can't use them
 # ANTHROPIC_API_KEY so Claude Code signs in as you, on the subscription, rather than billing the key
-DROP_ENV = ["CLAUDE_RUNNER_TOKEN", "ANTHROPIC_API_KEY", "HA_TOKEN", "DISPATCH_HA_TOKEN", "SUPERVISOR_TOKEN"]
+DROP_ENV = ["CLAUDE_RUNNER_TOKEN", "CLAUDE_RUNNER_MEMORY_TOKEN", "DISPATCH_MCP_TOKEN", "ANTHROPIC_API_KEY", "HA_TOKEN",
+            "DISPATCH_HA_TOKEN", "SUPERVISOR_TOKEN"]
+# The dispatcher's memory server, as a session reaches it, and its tools, which a session is allowed when
+# the runner has the memory's token
+MEMORY_URL = "http://127.0.0.1:11437/mcp"
+MEMORY_TOOLS = ["mcp__memory__search_memory", "mcp__memory__read_memory", "mcp__memory__link_memory",
+                "mcp__memory__propose_decision"]
 
 
 class ConfigError(ValueError):
@@ -41,6 +47,8 @@ class Config:
     concurrency: int = 2
     drop_env: list[str] = field(default_factory=lambda: list(DROP_ENV))
     external: list[str] = field(default_factory=list[str])
+    memory_url: str = MEMORY_URL
+    memory_token: str = ""  # CLAUDE_RUNNER_MEMORY_TOKEN, the dispatcher's DISPATCH_MCP_TOKEN; "" for no memory
 
     def allows(self, cwd: str | None) -> bool:
         """Whether a session that runs in `cwd` may be continued: it's in, or under, a project's
@@ -96,7 +104,7 @@ def folders(value: Any, where: str) -> list[str]:
     return out
 
 
-def parse(raw: Any, token: str) -> Config:
+def parse(raw: Any, token: str, memory_token: str = "") -> Config:
     """A Config from the YAML's contents. Raises ConfigError."""
     if not token:
         raise ConfigError("CLAUDE_RUNNER_TOKEN isn't set: the dispatcher must send it, so it's required")
@@ -104,7 +112,7 @@ def parse(raw: Any, token: str) -> Config:
         raise ConfigError("the config must be a mapping")
     raw = cast(dict[str, Any], raw)
     known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
-             "minutes", "budget_usd", "concurrency", "drop_env", "external"}
+             "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url"}
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
@@ -138,6 +146,9 @@ def parse(raw: Any, token: str) -> Config:
     model = raw.get("model")
     if model is not None and not isinstance(model, str):
         raise ConfigError("model must be a model's name")
+    memory_url = raw.get("memory_url", MEMORY_URL)
+    if not isinstance(memory_url, str) or not memory_url.startswith(("http://", "https://")):
+        raise ConfigError("memory_url must be the dispatcher's memory server, like http://127.0.0.1:11437/mcp")
     return Config(
         token=token,
         projects=projects,
@@ -152,11 +163,13 @@ def parse(raw: Any, token: str) -> Config:
         budget_usd=budget,
         concurrency=concurrency,
         drop_env=sorted(set(strings(raw.get("drop_env"), "drop_env")) | set(DROP_ENV)),
-        external=folders(raw.get("external"), "external")
+        external=folders(raw.get("external"), "external"),
+        memory_url=memory_url,
+        memory_token=memory_token
     )
 
 
-def load(path: str, token: str) -> Config:
+def load(path: str, token: str, memory_token: str = "") -> Config:
     """Read the config file. Raises ConfigError."""
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as f:
@@ -165,4 +178,4 @@ def load(path: str, token: str) -> Config:
         raise ConfigError(f"cannot read {path}: {err.strerror}") from None
     except yaml.YAMLError as err:
         raise ConfigError(f"{path} isn't valid YAML: {err}") from None
-    return parse(raw, token)
+    return parse(raw, token, memory_token)

@@ -1,4 +1,5 @@
-"""Running the runner: python -m claude_runner [--config FILE]. The token is CLAUDE_RUNNER_TOKEN."""
+"""Running the runner: python -m claude_runner [--config FILE]. The token is CLAUDE_RUNNER_TOKEN, and the
+memory's, if sessions are to have it, CLAUDE_RUNNER_MEMORY_TOKEN."""
 
 import argparse, logging, os, sys
 
@@ -20,13 +21,15 @@ def main() -> None:
     args = p.parse_args()
     logsetup.setup("claude-runner", ROOT)
     try:
-        config = load(args.config, os.environ.get("CLAUDE_RUNNER_TOKEN", ""))
+        config = load(args.config, os.environ.get("CLAUDE_RUNNER_TOKEN", ""), os.environ.get("CLAUDE_RUNNER_MEMORY_TOKEN", ""))
     except ConfigError as err:
         sys.exit(f"claude-runner: {err}")
     # Claude Code is started from this process, so it would inherit these
     dropped = [name for name in config.drop_env if os.environ.pop(name, None) is not None]
-    log.info("claude-runner %s listening on %s:%d with %d project(s)", VERSION, config.host, config.port,
-             len(config.projects), extra={"event": "started", "projects": len(config.projects), "dropped_env": dropped})
+    log.info("claude-runner %s listening on %s:%d with %d project(s), %s", VERSION, config.host, config.port,
+             len(config.projects), "with the household's memory" if config.memory_token else "without the memory",
+             extra={"event": "started", "projects": len(config.projects), "dropped_env": dropped,
+                    "memory": bool(config.memory_token)})
     web.run_app(make_app(Runner(config)), host=config.host, port=config.port, print=None)
 
 
