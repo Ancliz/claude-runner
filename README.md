@@ -126,6 +126,26 @@ mode.
 Only one session is open at a time, and it's forgotten if the dispatcher restarts (its turns are
 still in the jobs, and a request soon after carries on).
 
+### Sessions started elsewhere
+
+A session started at the keyboard, in the CLI or an editor, can be carried on by voice, and the other
+way round:
+
+- "Continue my last Claude Code session" picks up the newest. "Continue the Claude Code session about
+  the disks" picks the one whose title, first request, folder or branch shares the most words with
+  "the disks".
+- It resumes in the folder it ran in, as resuming needs. If that folder is in a project's, it's that
+  project's session, with its notes; otherwise it has no project. Only sessions in the project,
+  `default` or `external` folders of the config can be picked up.
+- If it changed in the last two minutes, it may be open in another window, so the first turn branches
+  it rather than writing into it, and says so.
+- It's then a session like any other: focus, conversation mode and closing work the same. One in no
+  project writes its note to the notes repo's top-level `sessions/` folder, with its decisions in the
+  note, since decisions and `state.md` belong to a project.
+- The other way: a session the runner starts is titled "Voice: " and its first request, so it's easy
+  to find in `claude --resume` (run in the project's folder) and in the editor's session history.
+  Each session note ends with the command to carry it on.
+
 ### What a session leaves in the notes
 
 Each turn goes in the day's conversation log, like any answer. When a session closes, however it
@@ -156,6 +176,7 @@ The runner logs to the console (the journal, under systemd), or wherever its `lo
 | `turn_finished` | info | `project`, `seconds`, `cost_usd`, `turns`, `tools`, `stop` |
 | `turn_failed` | warning | `project`, `seconds`, `reason` (`timeout`, the SDK's error, or how Claude Code stopped) |
 | `unauthorised` | warning | `path`: a request without the right token |
+| `title_failed` | warning | `reason`: a session it started couldn't be titled |
 
 `GET /metrics` gives its state for Prometheus: `claude_runner_info{version}`, `claude_runner_slots`,
 `claude_runner_turns_running` and `claude_runner_projects`. It runs on the host, not in Docker, so
@@ -167,7 +188,7 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | --- | --- | --- |
 | `claude_code_queued` | info | `job`, `project`, `follow_up`, `in_session` |
 | `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
-| `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread |
+| `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread; for one picked up from elsewhere, `picked_up`, `forked` and `matched` (picked by what it was about) |
 | `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
 | `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
 | `runner_unavailable` | warning | `reason` |

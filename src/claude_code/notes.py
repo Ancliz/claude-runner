@@ -38,8 +38,13 @@ SCHEMA: dict[str, Any] = {
 }
 
 
-def summary_prompt(state: str, budget: int) -> str:
-    """The closing turn's request. `state` is the project's state.md as it stands."""
+def summary_prompt(state: str, budget: int, project: bool = True) -> str:
+    """The closing turn's request. `state` is the project's state.md as it stands; without a project
+    there's none to revise."""
+    if not project:
+        return ("The household has finished this session. Sum it up for their notes, which a later session "
+                "will start from instead of this conversation, so write each part to stand alone. It isn't in "
+                "one of their projects, so leave state empty.")
     current = state.strip() or "(There's no state.md yet.)"
     return f"""\
 The household has finished this session. Sum it up for their notes, which the next session will \
@@ -61,12 +66,13 @@ def sections(text: str) -> dict[str, str]:
     return found
 
 
-def note(project: str, summary: dict[str, Any], opened: datetime, closed: datetime, thread: int | None,
-         session: str | None, decisions: list[tuple[str, str]]) -> str:
-    """The session note's Markdown. `decisions` are the proposed decisions' file names and titles. All
+def note(project: str | None, summary: dict[str, Any], opened: datetime, closed: datetime, thread: int | None,
+         session: str | None, decisions: list[tuple[str, str]], unfiled: list[tuple[str, str]] | None = None) -> str:
+    """The session note's Markdown. `decisions` are the proposed decisions' file names and titles;
+    `unfiled`, the titles and bodies of decisions made in no project, which go in the note only. All
     the text in `summary` must already be redacted."""
-    front: dict[str, Any] = {"project": project, "date": opened.date(), "opened": f"{opened:%H:%M}",
-                             "closed": f"{closed:%H:%M}"}
+    front: dict[str, Any] = {**({"project": project} if project else {}), "date": opened.date(),
+                             "opened": f"{opened:%H:%M}", "closed": f"{closed:%H:%M}"}
     if thread is not None:
         front["conversation"] = thread
     if session:
@@ -78,11 +84,19 @@ def note(project: str, summary: dict[str, Any], opened: datetime, closed: dateti
     if decisions:
         parts.append("## Decisions\n\n" + "\n".join(
             f"- Proposed [decision {name[:4]}](../decisions/{name}): {title}" for name, title in decisions))
+    elif unfiled:
+        parts.append("## Decisions\n\n" + "\n".join(
+            f"- **{title.strip()}:** {' '.join(body.split())}" for title, body in unfiled))
     parts.append("## Open threads\n\n" + bullets(summary["open_threads"], "None."))
     parts.append(f"## Next step\n\n{summary['next_step'].strip() or 'None.'}")
     days = sorted({opened.date(), closed.date()})
     parts.append("## Conversation\n\n" + "\n".join(
         f"- [{day:%A} {day.day} {day:%B}](../conversations/{day:%Y-%m-%d}.md)" for day in days))
+    if session:
+        where = "the project's folder" if project else "the folder it ran in"
+        parts.append(f"## Carry on\n\nAt the keyboard, in {where}: `claude --resume {session}`. It's also in "
+                     "the editor's session history. By voice: \"continue the Claude Code session about\" "
+                     "and a word or two of its title.")
     return "\n\n".join(parts)
 
 

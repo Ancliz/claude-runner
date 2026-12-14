@@ -24,7 +24,9 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class Config:
     """`projects` maps a notes project to its folders, absolute: a session starts in the first, and
-    may read the rest. `default` is the folders for a request in no project, empty to refuse one."""
+    may read the rest. `default` is the folders for a request in no project, empty to refuse one.
+    `external` is where sessions started elsewhere (the CLI, an editor) may be continued from, on top
+    of the project and default folders."""
     token: str
     projects: dict[str, list[str]]
     default: list[str] = field(default_factory=list[str])
@@ -38,6 +40,27 @@ class Config:
     budget_usd: float | None = None
     concurrency: int = 2
     drop_env: list[str] = field(default_factory=lambda: list(DROP_ENV))
+    external: list[str] = field(default_factory=list[str])
+
+    def allows(self, cwd: str | None) -> bool:
+        """Whether a session that runs in `cwd` may be continued: it's in, or under, a project's
+        folder, a default folder or an external one."""
+        if not cwd:
+            return False
+        path = os.path.normpath(cwd)
+        roots = [*(f for folders in self.projects.values() for f in folders), *self.default, *self.external]
+        return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+    def project_of(self, cwd: str | None) -> str | None:
+        """The project whose first folder `cwd` is in, or under, if any."""
+        if not cwd:
+            return None
+        path = os.path.normpath(cwd)
+        for project, folders in self.projects.items():
+            root = folders[0]
+            if path == root or path.startswith(root.rstrip(os.sep) + os.sep):
+                return project
+        return None
 
     def folders(self, project: str | None) -> list[str]:
         """The folders a session for `project` works in. Raises ConfigError for one that has none."""
@@ -81,7 +104,7 @@ def parse(raw: Any, token: str) -> Config:
         raise ConfigError("the config must be a mapping")
     raw = cast(dict[str, Any], raw)
     known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
-             "minutes", "budget_usd", "concurrency", "drop_env"}
+             "minutes", "budget_usd", "concurrency", "drop_env", "external"}
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
@@ -128,7 +151,8 @@ def parse(raw: Any, token: str) -> Config:
         minutes=minutes,
         budget_usd=budget,
         concurrency=concurrency,
-        drop_env=sorted(set(strings(raw.get("drop_env"), "drop_env")) | set(DROP_ENV))
+        drop_env=sorted(set(strings(raw.get("drop_env"), "drop_env")) | set(DROP_ENV)),
+        external=folders(raw.get("external"), "external")
     )
 
 

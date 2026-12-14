@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from claude_runner.runner import Runner
 from claude_runner.server import make_app
-from fakes import TOKEN, FakeClient, config, result
+from fakes import TOKEN, FakeClient, FakeStore, config, result, saved
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -74,3 +74,20 @@ def test_metrics_need_no_token_and_say_how_busy_it_is(tmp_path):
     assert status == 200
     assert "claude_runner_turns_running 0" in text and "claude_runner_slots 2" in text
     assert "claude_runner_projects 1" in text and "render-box" not in text
+
+
+def test_sessions_are_listed(tmp_path):
+    store = FakeStore([saved("a", str(tmp_path / "render-box"), "Fix the fans")])
+
+    async def steps(http):
+        r = await http.get("/sessions?limit=5", headers=AUTH)
+        bad = await http.get("/sessions?limit=lots", headers=AUTH)
+        return await r.json(), bad.status
+
+    async def main():
+        from aiohttp.test_utils import TestClient, TestServer
+        async with TestClient(TestServer(make_app(Runner(config(tmp_path), FakeClient, store)))) as http:
+            return await steps(http)
+
+    listed, bad = asyncio.run(main())
+    assert [s["session"] for s in listed["sessions"]] == ["a"] and bad == 400

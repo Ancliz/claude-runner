@@ -13,6 +13,12 @@ intents:
           - "let's work on [the] {project} [project] with <claude> code"
           - "(start|open) [a] <claude> code session (on|for|in) [the] {project} [project]"
           - "(get|bring) <claude> code (on|onto) [the] {project} [project]"
+  ClaudeCodeContinue:
+    data:
+      - sentences:
+          - "(continue|pick up|carry on) [with] my [last|latest] <claude> code session"
+          - "(continue|pick up|carry on) [with] [the|my] <claude> code session (about|on|for) {about}"
+          - "(continue|pick up|carry on) where I left off [in|with] <claude> code"
   ClaudeCodeLeave:
     data:
       - sentences:
@@ -27,6 +33,8 @@ lists:
   request:
     wildcard: true
   project:
+    wildcard: true
+  about:
     wildcard: true
 expansion_rules:
   claude: "(claude|claud|clyde)"

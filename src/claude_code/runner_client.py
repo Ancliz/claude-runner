@@ -2,7 +2,7 @@
 
 import asyncio, json, time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 
@@ -50,13 +50,31 @@ class RunnerClient:
         self.known = (time.monotonic(), projects, default)
         return projects, default
 
+    async def sessions(self, limit: int = 10) -> list[dict[str, Any]]:
+        """The most recent Claude Code sessions the runner may continue, newest first, wherever they were
+        started. Raises RunnerUnavailable."""
+        try:
+            async with asyncio.timeout(5):
+                async with self.http().get(f"{self.url}/sessions", params={"limit": str(limit)}) as response:
+                    if response.status != 200:
+                        raise RunnerUnavailable(f"the runner answered {response.status}")
+                    body = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise RunnerUnavailable(f"the runner can't be reached ({type(err).__name__})") from None
+        found: Any = cast(dict[str, Any], body).get("sessions") if isinstance(body, dict) else None
+        if not isinstance(found, list):
+            return []
+        items = cast(list[Any], found)
+        return [cast(dict[str, Any], i) for i in items if isinstance(i, dict) and isinstance(cast(dict[str, Any], i).get("session"), str)]
+
     async def turn(self, prompt: str, project: str | None, resume: str | None,
-                   schema: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
+                   schema: dict[str, Any] | None = None, fork: bool = False,
+                   title: str | None = None) -> AsyncIterator[dict[str, Any]]:
         """The turn's events, as the runner sends them. Raises RunnerUnavailable."""
         try:
             async with self.http().post(f"{self.url}/turns",
                                         json={"prompt": prompt, "project": project, "resume": resume,
-                                              "schema": schema}) as response:
+                                              "schema": schema, "fork": fork, "title": title}) as response:
                 if response.status != 200:
                     try:
                         reason = (await response.json()).get("error")

@@ -5,8 +5,12 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
     GET  /metrics  the runner's state for Prometheus: its version, slots, turns running and projects.
                    What happened over time (turns, how long they took, what they cost) is in the logs
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
+    GET  /sessions {"sessions": [...]}: the most recent Claude Code sessions that may be continued,
+                   wherever they were started (?limit=, default 10; see runner.Runner.sessions)
     POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null,
-                    "schema": a JSON Schema for a structured answer, or null}
+                    "schema": a JSON Schema for a structured answer, or null,
+                    "fork": true to branch the resumed session, "title": a title for a new one}
+                   A session resumed without a project runs in the folder it ran in.
                    streams one JSON line per event (see runner.Runner.turn), ending with "done" or
                    {"event": "error", "message": ...}. Closing the connection stops the turn."""
 
@@ -59,6 +63,14 @@ async def metrics(request: web.Request) -> web.Response:
     return web.Response(text="\n".join(lines) + "\n", content_type="text/plain")
 
 
+async def sessions(request: web.Request) -> web.Response:
+    try:
+        limit = max(1, min(50, int(request.query.get("limit", "10"))))
+    except ValueError:
+        return web.json_response({"error": "limit must be a number"}, status=400)
+    return web.json_response({"sessions": request.app[RUNNER].sessions(limit)})
+
+
 def line(event: dict[str, Any]) -> bytes:
     return (json.dumps(event) + "\n").encode()
 
@@ -80,15 +92,18 @@ async def turns(request: web.Request) -> web.StreamResponse:
     schema = body.get("schema")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     if schema is not None and not isinstance(schema, dict):
         return web.json_response({"error": "schema must be a JSON Schema object or null"}, status=400)
+    fork, title = body.get("fork") is True, body.get("title")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if title is not None and not isinstance(title, str):
+        return web.json_response({"error": "title must be text or null"}, status=400)
     runner = request.app[RUNNER]
     try:
-        runner.config.folders(project)
+        runner.where(project, resume)  # pyright: ignore[reportUnknownArgumentType]
     except ConfigError as err:
         return web.json_response({"error": str(err)}, status=404)
     response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
     await response.prepare(request)
     try:
-        async for event in runner.turn(prompt, project, resume, schema):  # pyright: ignore[reportUnknownArgumentType]
+        async for event in runner.turn(prompt, project, resume, schema, fork, title):  # pyright: ignore[reportUnknownArgumentType]
             await response.write(line(event))
     except (RunnerError, ConfigError) as err:
         await response.write(line({"event": "error", "message": str(err)}))
@@ -102,5 +117,6 @@ def make_app(runner: Runner) -> web.Application:
     app.router.add_get("/health", health)
     app.router.add_get("/metrics", metrics)
     app.router.add_get("/projects", projects)
+    app.router.add_get("/sessions", sessions)
     app.router.add_post("/turns", turns)
     return app

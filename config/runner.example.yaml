@@ -16,6 +16,11 @@ projects:
     - ~/repos/media-server
     - ~/repos/shared-scripts
 
+# Where sessions started elsewhere (the CLI, an editor) may be picked up by voice, on top of the
+# project and default folders above. A session whose folder is outside all of these is refused
+# external:
+#   - ~/repos
+
 # Folders for a request in no project; leave it out to refuse those
 # default:
 #   - ~/repos

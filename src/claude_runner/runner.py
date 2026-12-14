@@ -10,9 +10,10 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any, Protocol
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, ClaudeSDKError, ResultMessage,
+                              SDKSessionInfo, get_session_info, list_sessions, rename_session,
                               ToolUseBlock)
 
-from claude_runner.config import EDITING, Config
+from claude_runner.config import EDITING, Config, ConfigError
 
 log = logging.getLogger("claude_runner")
 
@@ -51,25 +52,85 @@ def sdk_client(options: ClaudeAgentOptions) -> Client:
     return ClaudeSDKClient(options)
 
 
+# A session changed this recently may be open in another window, so it's branched rather than added to
+OPEN_SECONDS = 120
+# What the runner titles a session it starts, so it's easy to find in `claude --resume` and editors
+TITLE_PREFIX = "Voice: "
+
+
+class Saved(Protocol):
+    """What it needs of Claude Code's saved sessions."""
+    def list(self, limit: int) -> list[SDKSessionInfo]: ...
+    def info(self, session: str) -> SDKSessionInfo | None: ...
+    def rename(self, session: str, title: str, cwd: str) -> None: ...
+
+
+class Store:
+    """Claude Code's saved sessions (the CLI's, editors' and the runner's own), through the SDK; a
+    fake one in tests."""
+
+    def list(self, limit: int) -> list[SDKSessionInfo]:
+        return list_sessions(limit=limit)
+
+    def info(self, session: str) -> SDKSessionInfo | None:
+        return get_session_info(session)
+
+    def rename(self, session: str, title: str, cwd: str) -> None:
+        rename_session(session, title, directory=cwd)
+
+
 class Runner:
     """Runs turns, at most `config.concurrency` at once. `client` makes a client from its options, for
     tests."""
 
-    def __init__(self, config: Config, client: Callable[[ClaudeAgentOptions], Client] = sdk_client):
+    def __init__(self, config: Config, client: Callable[[ClaudeAgentOptions], Client] = sdk_client,
+                 store: Saved | None = None):
         self.config = config
         self.client = client
+        self.store: Saved = store or Store()
         self.slots = asyncio.Semaphore(config.concurrency)
         self.running = 0  # turns running now, for /metrics
 
-    def options(self, project: str | None, resume: str | None,
-                schema: dict[str, Any] | None = None) -> ClaudeAgentOptions:
-        """Raises ConfigError for a project with no folders."""
+    def sessions(self, limit: int = 10) -> list[dict[str, Any]]:
+        """The most recent sessions that may be continued, newest first: each one's id, title, the
+        project its folder is in (or None), the folder's name, its git branch, when it last changed
+        (Unix seconds), and whether it may be open elsewhere."""
+        now = time.time()
+        out: list[dict[str, Any]] = []
+        for info in self.store.list(limit * 5):
+            if not self.config.allows(info.cwd):
+                continue
+            modified = info.last_modified / 1000
+            out.append({"session": info.session_id, "title": info.custom_title or info.summary,
+                        "first_prompt": info.first_prompt, "project": self.config.project_of(info.cwd),
+                        "folder": (info.cwd or "").rstrip("/").rsplit("/", 1)[-1], "branch": info.git_branch,
+                        "modified": round(modified), "open": now - modified < OPEN_SECONDS})
+            if len(out) == limit:
+                break
+        return out
+
+    def where(self, project: str | None, resume: str | None) -> list[str]:
+        """The folders a turn runs in: its project's, or for a session resumed without a project, the
+        folder it ran in, which resuming needs. Raises ConfigError."""
+        if project is None and resume is not None:
+            info = self.store.info(resume)
+            if info is None or not info.cwd:
+                raise ConfigError("there's no such session")
+            if not self.config.allows(info.cwd):
+                raise ConfigError("that session's folder isn't one the runner may work in")
+            return [info.cwd]
+        return self.config.folders(project)
+
+    def options(self, project: str | None, resume: str | None, schema: dict[str, Any] | None = None,
+                fork: bool = False) -> ClaudeAgentOptions:
+        """Raises ConfigError for a project with no folders, or a session that can't be resumed."""
         c = self.config
-        where = c.folders(project)
+        where = self.where(project, resume)
         return ClaudeAgentOptions(
             cwd=where[0],
             add_dirs=list(where[1:]),
             resume=resume,
+            fork_session=fork and resume is not None,
             model=c.model,
             permission_mode="dontAsk",
             allowed_tools=list(c.allowed_tools),
@@ -82,17 +143,20 @@ class Runner:
         )
 
     async def turn(self, prompt: str, project: str | None, resume: str | None = None,
-                   schema: dict[str, Any] | None = None) -> AsyncIterator[dict[str, Any]]:
+                   schema: dict[str, Any] | None = None, fork: bool = False,
+                   title: str | None = None) -> AsyncIterator[dict[str, Any]]:
         """One turn: yields {"event": "tool", "name": ...} for each tool used, then {"event": "done",
         "text": ..., "session": ..., "cost_usd": ..., "turns": ..., "seconds": ...}. With `schema`, a
         JSON Schema, the answer is structured to it, as "structured" in the done event. Raises
         RunnerError, and ConfigError for a project with no folders. Closing the generator (the
         dispatcher went away, or cancelled the job) stops the turn."""
-        options = self.options(project, resume, schema)
+        options = self.options(project, resume, schema, fork)
         async with self.slots:
             self.running += 1
             try:
                 async for event in self.run(options, prompt, project, resume, schema is not None):
+                    if event["event"] == "done" and title and (resume is None or fork):
+                        self.title(event["session"], title, str(options.cwd))
                     yield event
             finally:
                 self.running -= 1
@@ -143,6 +207,14 @@ class Runner:
         yield {"event": "done", "text": result.result or "", "session": result.session_id,
                "cost_usd": result.total_cost_usd, "turns": result.num_turns, "seconds": seconds,
                **({"structured": result.structured_output} if structured else {})}
+
+    def title(self, session: str, title: str, cwd: str) -> None:
+        """Title a session the runner started, so it's easy to find elsewhere. A failure is logged."""
+        try:
+            self.store.rename(session, TITLE_PREFIX + " ".join(title.split())[:70], cwd)
+        except Exception as err:
+            log.warning("couldn't title a session: %s", type(err).__name__,
+                        extra={"event": "title_failed", "reason": type(err).__name__})
 
     def failed(self, project: str | None, began: float, reason: str) -> None:
         seconds = round(time.monotonic() - began, 1)

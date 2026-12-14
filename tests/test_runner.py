@@ -7,7 +7,7 @@ import pytest
 
 from claude_runner.config import ConfigError
 from claude_runner.runner import VOICE, Runner, RunnerError
-from fakes import FakeClient, config, result
+from fakes import FakeClient, FakeStore, config, result, saved
 
 
 def turn(runner, prompt="why is the render box slow?", project="render-box", resume=None):
@@ -106,3 +106,49 @@ def test_a_turn_with_a_schema_and_no_structured_answer_fails(tmp_path):
 
     with pytest.raises(RunnerError):
         asyncio.run(main())
+
+
+# Sessions started elsewhere
+
+
+def test_sessions_that_may_be_continued_are_listed_with_their_project(tmp_path):
+    c = config(tmp_path, external=[str(tmp_path / "scratch")])
+    (tmp_path / "scratch").mkdir()
+    store = FakeStore([saved("a", str(tmp_path / "render-box" / "src"), "Fix the fans", minutes_ago=1),
+                       saved("b", "/somewhere/else", "Not allowed"),
+                       saved("c", str(tmp_path / "scratch"), "Try a thing")])
+    listed = Runner(c, FakeClient, store).sessions(10)
+    assert [(s["session"], s["project"], s["folder"], s["open"]) for s in listed] == [
+        ("a", "render-box", "src", True), ("c", None, "scratch", False)]
+
+
+def test_a_session_resumed_without_a_project_runs_in_its_own_folder(tmp_path):
+    store = FakeStore([saved("cli-1", str(tmp_path / "render-box"), "Fix the fans")])
+    made = []
+    runner = Runner(config(tmp_path), lambda o: made.append(FakeClient(o)) or made[-1], store)
+
+    async def main(resume, fork):
+        return [e async for e in runner.turn("and now?", None, resume, fork=fork, title="and now?")]
+
+    asyncio.run(main("cli-1", False))
+    asyncio.run(main("cli-1", True))
+    assert made[0].options.cwd == str(tmp_path / "render-box") and made[0].options.resume == "cli-1"
+    assert not made[0].options.fork_session and made[1].options.fork_session
+    # Only a session the runner started, or a branch, is titled: one picked up keeps its own
+    assert store.renamed == [("session-1", "Voice: and now?", str(tmp_path / "render-box"))]
+    with pytest.raises(ConfigError, match="no such session"):
+        runner.where(None, "missing")
+    store.saved.append(saved("far", "/somewhere/else", "x"))
+    with pytest.raises(ConfigError, match="isn't one the runner may work in"):
+        runner.where(None, "far")
+
+
+def test_a_new_session_is_titled(tmp_path):
+    store = FakeStore()
+    runner = Runner(config(tmp_path), FakeClient, store)
+
+    async def main():
+        return [e async for e in runner.turn("x", "render-box", title="why   is it slow?")]
+
+    asyncio.run(main())
+    assert store.renamed == [("session-1", "Voice: why is it slow?", str(tmp_path / "render-box"))]

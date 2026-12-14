@@ -40,7 +40,7 @@ from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY, spoken_list
 
 from claude_code import notes as session_notes
 from claude_code.runner_client import RunnerClient, RunnerUnavailable
-from claude_code.session import STATUS, Session, for_session
+from claude_code.session import STATUS, Session, for_session, pick
 
 KIND = "claude_code"
 
@@ -84,6 +84,19 @@ class Sessions:
 
     def save(self, job_id: int, session: str) -> None:
         self.by_job[str(job_id)] = session
+        self.write()
+
+    def start(self, job_id: int) -> tuple[str | None, bool]:
+        """The session a job starts from, picked up from elsewhere, and whether it branches it."""
+        return self.by_job.get(f"start:{job_id}"), self.by_job.get(f"fork:{job_id}") == "1"
+
+    def save_start(self, job_id: int, session: str, fork: bool) -> None:
+        self.by_job[f"start:{job_id}"] = session
+        if fork:
+            self.by_job[f"fork:{job_id}"] = "1"
+        self.write()
+
+    def write(self) -> None:
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(self.by_job, f)
 
@@ -180,9 +193,9 @@ class ClaudeCode(Plugin):
                 if resume is None:
                     return
                 gw = self.ctx.gateway()
-                state = self.ctx.notes.state(project)
-                prompt = gw.redact(session_notes.summary_prompt(gw.restore(state), self.ctx.args.state_budget),
-                                   names=False).text
+                state = self.ctx.notes.state(project) if project else ""
+                prompt = gw.redact(session_notes.summary_prompt(gw.restore(state), self.ctx.args.state_budget,
+                                                                project is not None), names=False).text
                 done: dict[str, Any] | None = None
                 async with asyncio.timeout(TURN_MINUTES * 60):
                     async for event in self.runner.turn(prompt, project, resume, session_notes.SCHEMA):
@@ -213,6 +226,13 @@ class ClaudeCode(Plugin):
         decided = [(rest[i], rest[i + 1]) for i in range(0, len(rest), 2)]
         today = datetime.now()
         proposed: list[tuple[str, str]] = []
+        if project is None:
+            # Decisions and state.md belong to a project: in no project, the decisions go in the note only
+            text = session_notes.note(None, {**summary, "title": title, "goal": goal, "next_step": next_step,
+                                             "findings": findings, "open_threads": threads},
+                                      session.began, today, session.thread, resume, [], decided)
+            self.ctx.notes.write_session(None, session.began, title, text)
+            return
         for heading, body in decided:
             name = self.ctx.notes.write_decision(project, heading, body, None, f"session {resume[:8]}", today.date())
             proposed.append((name, heading))
@@ -247,6 +267,40 @@ class ClaudeCode(Plugin):
         self.open(project)
         await self.ctx.start_talking()
         return f"Okay, Claude Code is on {project.replace('-', ' ')}. What are we looking at?"
+
+    async def continue_session(self, body: dict[str, Any]) -> Reply:
+        """Pick up a Claude Code session, wherever it was started (the CLI, an editor, by voice): the
+        newest, or the one about what was said. Its project is the one its folder is in, if any."""
+        about = body.get("about")
+        about = about.strip() if isinstance(about, str) and about.strip() else None
+        if self.ctx.local_only():
+            return LOCAL_ONLY, LOCAL_NOTE
+        try:
+            found = await self.runner.sessions(20)
+        except RunnerUnavailable as err:
+            self.log.warning("couldn't list Claude Code sessions: %s", err,
+                             extra={"event": "runner_unavailable", "reason": str(err)})
+            return UNREACHABLE, UNREACHABLE_NOTE
+        chosen = pick(found, about)
+        if chosen is None:
+            return (f"I couldn't find a Claude Code session about {about}." if about and found
+                    else "I can't find a Claude Code session to continue.")
+        try:
+            known = self.ctx.notes.projects()
+        except NotesError:
+            known = []
+        project = chosen.get("project") if chosen.get("project") in known else None
+        fork = chosen.get("open") is True
+        if self.session is not None:
+            self.close("replaced")
+        self.session = Session(project, resume_from=chosen["session"], fork=fork)
+        self.log.info("picked up a Claude Code session in %s", project or "no project",
+                      extra={"event": "session_opened", "project": project, "carried_on": True, "picked_up": True,
+                             "forked": fork, "matched": about is not None})
+        await self.ctx.start_talking()
+        title = " ".join(str(chosen.get("title") or "").split()[:8]) or "your last one"
+        branched = " It looks open somewhere else, so I've started a branch of it." if fork else ""
+        return f"Okay, I've picked up the session about {title}.{branched} Go ahead."
 
     async def leave_session(self, body: dict[str, Any]) -> Reply:
         if self.session is None:
@@ -297,6 +351,8 @@ class ClaudeCode(Plugin):
             if session.thread is None and queued is not None:
                 session.thread = queued["thread"]
             session.running.add(job_id)
+            if session.resume_from is not None and not session.turns:
+                self.sessions.save_start(job_id, session.resume_from, session.fork)
             session.turns.append(job_id)
             session.touch()
             if session.focused:
@@ -313,12 +369,13 @@ class ClaudeCode(Plugin):
         that can't run raises, which refuses the job."""
         return self.ctx.gateway().redact(text, save=False, names=False).architecture
 
-    def resume_for(self, job: Job) -> str | None:
-        """The session of the latest earlier answer in the job's thread that came from Claude Code."""
+    def resume_for(self, job: Job) -> tuple[str | None, bool]:
+        """The session to resume, and whether to branch it: the latest earlier answer's in the job's
+        thread that came from Claude Code, or the one the job starts from, picked up from elsewhere."""
         for earlier in reversed(self.ctx.jobs.earlier(job["id"])):
             if earlier["kind"] == KIND and (session := self.sessions.get(earlier["id"])):
-                return session
-        return None
+                return session, False
+        return self.sessions.start(job["id"])
 
     async def run(self, job: Job) -> Outcome:
         """One turn. Turns in the same thread wait for each other, so each resumes the one before."""
@@ -337,7 +394,7 @@ class ClaudeCode(Plugin):
 
     async def turn(self, job: Job) -> Outcome:
         job_id, project = job["id"], job["project"]
-        resume = self.resume_for(job)
+        resume, fork = self.resume_for(job)
         try:
             gw = self.ctx.gateway()
             text = job["request"]
@@ -349,7 +406,8 @@ class ClaudeCode(Plugin):
         done: dict[str, Any] | None = None
         try:
             async with asyncio.timeout(TURN_MINUTES * 60):
-                async for event in self.runner.turn(dated(prompt, datetime.now()), project, resume):
+                async for event in self.runner.turn(dated(prompt, datetime.now()), project, resume, fork=fork,
+                                                    title=job["request"]):
                     if event.get("event") == "done":
                         done = event
                     elif event.get("event") == "error":
@@ -485,6 +543,7 @@ def setup(ctx: Context) -> Plugin:
     ctx.add_kind(KIND, Kind(plugin.run, check=plugin.check, announce=True))
     ctx.add_action(KIND, plugin.act)
     ctx.add_action("claude_code_session", plugin.open_session)
+    ctx.add_action("claude_code_continue", plugin.continue_session)
     ctx.add_action("claude_code_leave", plugin.leave_session)
     ctx.add_action("claude_code_done", plugin.end_session)
     ctx.claim_questions(plugin.claim)

@@ -13,7 +13,7 @@ import claude_code
 from claude_runner.runner import Runner
 from claude_runner.server import make_app
 from dispatcher.voice.replies import LOCAL_NOTE, LOCAL_ONLY
-from fakes import TOKEN, FakeClient, config, result
+from fakes import TOKEN, FakeClient, config, result, saved
 from support import answer, run_dispatcher, say, until
 
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyb2JpbiJ9.c2lnbmF0dXJlLWhlcmU"
@@ -373,3 +373,99 @@ def test_a_new_session_starts_from_the_notes_with_the_names_put_back(tmp_path, r
     assert first.rstrip().endswith("where were we with the disk?")
     # Only a session's first turn is briefed: the rest resume it
     assert "Backs up" not in second
+
+
+# Sessions started elsewhere: the CLI, an editor
+
+
+def test_the_newest_session_is_picked_up_in_its_own_project(tmp_path, runner_port, fake_store):
+    fake_store.saved[:] = [saved("cli-new", str(tmp_path / "work" / "render-box"), "Fix the fans"),
+                           saved("cli-old", str(tmp_path / "work" / "render-box"), "Plan the disks")]
+
+    async def steps(d, fake):
+        reply = await say(d, action="claude_code_continue")
+        await say(d, action="ask", request="and the speeds?")
+        job = await finished(d, d.jobs.latest()["id"])
+        await say(d, action="ask", request="and the noise?")
+        second = await finished(d, d.jobs.latest()["id"])
+        return reply, job, second
+
+    reply, job, second = with_runner(tmp_path, runner_port, steps)
+    assert reply == "Okay, I've picked up the session about Fix the fans. Go ahead."
+    assert job["kind"] == "claude_code" and job["project"] == "render-box" and second["thread"] == job["thread"]
+    first, then = FakeClient.made[0], FakeClient.made[1]
+    assert first.options.resume == "cli-new" and not first.options.fork_session
+    # It carries on the conversation it had, so it isn't briefed; the next turn resumes what it answered
+    assert first.prompts[0].rstrip().endswith("and the speeds?") and "A box that renders" not in first.prompts[0]
+    assert then.options.resume == "session-1"
+    assert fake_store.renamed == []  # a session picked up keeps its own title
+
+
+def test_a_session_is_picked_up_by_what_it_was_about(tmp_path, runner_port, fake_store):
+    fake_store.saved[:] = [saved("cli-new", str(tmp_path / "work" / "render-box"), "Fix the fans"),
+                           saved("cli-old", str(tmp_path / "work" / "render-box"), "Plan the disks")]
+
+    async def steps(d, fake):
+        found = await say(d, action="claude_code_continue", about="the disks")
+        missing = await say(d, action="claude_code_continue", about="the garden hose")
+        return found, plugin_of(d).session.resume_from, missing
+
+    found, resumed, missing = with_runner(tmp_path, runner_port, steps)
+    assert found.startswith("Okay, I've picked up the session about Plan the disks.") and resumed == "cli-old"
+    assert missing == "I couldn't find a Claude Code session about the garden hose."
+
+
+def test_a_session_open_elsewhere_is_branched(tmp_path, runner_port, fake_store):
+    fake_store.saved[:] = [saved("cli-open", str(tmp_path / "work" / "render-box"), "Fix the fans", minutes_ago=0.5)]
+
+    async def steps(d, fake):
+        reply = await say(d, action="claude_code_continue")
+        await say(d, action="ask", request="and the speeds?")
+        await finished(d, d.jobs.latest()["id"])
+        return reply
+
+    reply = with_runner(tmp_path, runner_port, steps)
+    assert "open somewhere else, so I've started a branch of it" in reply
+    assert FakeClient.made[0].options.fork_session and FakeClient.made[0].options.resume == "cli-open"
+    assert fake_store.renamed[0][1] == "Voice: and the speeds?"
+
+
+def test_a_session_in_no_project_runs_in_its_folder_and_is_noted_at_the_top(tmp_path, runner_port, fake_store):
+    scratch = tmp_path / "work" / "scratch"
+
+    async def steps(d, fake):
+        scratch.mkdir()
+        # Claude Code saves each session it runs, so the one the turn answers from is there to resume too
+        fake_store.saved[:] = [saved("cli-x", str(scratch), "Tidy fileserver's shares"),
+                               saved("session-1", str(scratch), "Tidy fileserver's shares", minutes_ago=90)]
+        reply = await say(d, action="claude_code_continue", about="shares")
+        await say(d, action="ask", request="what's left?")
+        await finished(d, d.jobs.latest()["id"])
+        await say(d, action="claude_code_done")
+        await until(lambda: not plugin_of(d).writing)
+        return reply
+
+    notes(tmp_path)
+    (tmp_path / "work").mkdir()
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  host:\n    - fileserver\n")
+        app = web.AppRunner(make_app(Runner(config(tmp_path / "work", external=[str(tmp_path / "work")]), Summing)))
+        await app.setup()
+        await web.TCPSite(app, "127.0.0.1", runner_port).start()
+        try:
+            return await steps(d, fake)
+        finally:
+            await app.cleanup()
+
+    reply = run_dispatcher(tmp_path, body, plugins=["claude_code"])
+    assert reply.startswith("Okay, I've picked up the session about Tidy fileserver's shares.")
+    turn = FakeClient.made[0]
+    assert turn.options.cwd == str(scratch) and turn.options.resume == "cli-x"
+    [note] = list((tmp_path / "notes" / "sessions").glob("*.md"))
+    text = note.read_text()
+    assert "claude --resume session-1" in text and "the folder it ran in" in text
+    assert "fileserver" not in text.lower() and "project:" not in text
+    # Decisions and state belong to a project: none are written for a session in none
+    assert not list((tmp_path / "notes").glob("*/decisions/*.md"))
+    assert (tmp_path / "notes" / "render-box" / "state.md").read_text() == "# Render box\n\nA box that renders."

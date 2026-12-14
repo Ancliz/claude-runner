@@ -3,7 +3,9 @@
 import asyncio
 from typing import Any
 
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
+import time
+
+from claude_agent_sdk import AssistantMessage, ResultMessage, SDKSessionInfo, TextBlock, ToolUseBlock
 
 from claude_runner.config import Config
 
@@ -57,3 +59,26 @@ class FakeClient:
 
     async def disconnect(self) -> None:
         self.steps.append("disconnect")
+
+
+def saved(session: str, cwd: str, title: str, minutes_ago: float = 60, first_prompt: str | None = None) -> SDKSessionInfo:
+    """A session as Claude Code saved it."""
+    return SDKSessionInfo(session_id=session, summary=title, last_modified=int((time.time() - minutes_ago * 60) * 1000),
+                          custom_title=None, first_prompt=first_prompt or title, git_branch="main", cwd=cwd)
+
+
+class FakeStore:
+    """Claude Code's saved sessions, newest first, and the titles the runner gives."""
+
+    def __init__(self, sessions: list[SDKSessionInfo] | None = None):
+        self.saved = sessions or []
+        self.renamed: list[tuple[str, str, str]] = []
+
+    def list(self, limit: int) -> list[SDKSessionInfo]:
+        return self.saved[:limit]
+
+    def info(self, session: str) -> SDKSessionInfo | None:
+        return next((s for s in self.saved if s.session_id == session), None)
+
+    def rename(self, session: str, title: str, cwd: str) -> None:
+        self.renamed.append((session, title, cwd))

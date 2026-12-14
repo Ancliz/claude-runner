@@ -14,6 +14,7 @@ that are clearly for it reach it."""
 import re, time
 from datetime import datetime
 from dataclasses import dataclass, field
+from typing import Any
 
 from dispatcher.notes.inference import Inference
 
@@ -32,7 +33,12 @@ NAMED = re.compile(r"\bclau?de?\s+code\b", re.IGNORECASE)
 
 @dataclass
 class Session:
-    project: str
+    """`project` is None for a session picked up from elsewhere whose folder isn't a project's.
+    `resume_from` is the Claude Code session it was picked up from, if it was, and `fork` whether its
+    first turn branches it, since it may be open elsewhere."""
+    project: str | None
+    resume_from: str | None = None
+    fork: bool = False
     thread: int | None = None  # the thread its turns go in, once the first is queued
     focused: bool = True
     opened: float = field(default_factory=time.monotonic)
@@ -68,3 +74,30 @@ def for_session(session: Session, text: str, found: Inference) -> bool | None:
     if found.why == "named":
         return found.project == session.project
     return None
+
+
+def pick(sessions: list[dict[str, Any]], about: str | None) -> dict[str, Any] | None:
+    """The session to pick up from the runner's list, newest first: the newest, or the one whose title,
+    first request, folder and branch share the most words with `about`. None if none shares any."""
+    if not sessions:
+        return None
+    wanted = keywords(about or "")
+    if not wanted:
+        return sessions[0]
+    best, score = None, 0
+    for found in sessions:
+        text = " ".join(str(found.get(k) or "") for k in ("title", "first_prompt", "folder", "branch"))
+        shared = len(wanted & keywords(text))
+        if shared > score:
+            best, score = found, shared
+    return best
+
+
+def keywords(text: str) -> set[str]:
+    """Words of three letters or more, lower case, split on anything that isn't a letter or digit."""
+    return {w for w in re.split(r"[^a-z0-9]+", text.lower()) if len(w) >= 3 and w not in COMMON}
+
+
+# Words too common in a spoken request to say which session it means
+COMMON = {"the", "and", "about", "with", "session", "claude", "code", "that", "this", "one", "where", "was", "were",
+          "for", "from", "what", "why", "how", "continue", "pick", "carry"}
