@@ -143,10 +143,11 @@ For the memory, put `CLAUDE_RUNNER_MEMORY_TOKEN`'s value (`install.sh` makes one
 
 ### Home Assistant
 
-Copy `homeassistant/packages/claude_code.yaml` next to `claude.yaml` in `packages/`, and
-`homeassistant/custom_sentences/en/claude_code.yaml` into `custom_sentences/en/`. Expose
+Copy `homeassistant/config/packages/claude_code.yaml` next to `claude.yaml` in `packages/`, and
+`homeassistant/config/custom_sentences/en/claude_code.yaml` into `custom_sentences/en/`. Expose
 `script.hand_to_claude_code` to Assist, so the local model can hand requests over, and
-`script.manage_claude_code`, so it can manage sessions, and restart Home Assistant.
+`script.manage_claude_code`, so it can manage sessions, and restart Home Assistant. Don't expose
+`input_boolean.claude_code_approvals`.
 
 "Ask Claude Code …" is also matched by the dispatcher's "ask Claude …" sentence, with "code" as the
 start of the request. Check which one Home Assistant picks before relying on it.
@@ -312,14 +313,17 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | `usage_unknown` | warning | `reason`: the runner couldn't be asked, so nothing was asked about |
 | `sessions_unreadable`, `sessions_unkept` | warning | `reason`: which sessions are open was lost, or will be on a restart |
 | `claude_code_approval` | info | `job`, `answer` (`yes`, `no`, or null for neither, or no satellite) |
-| `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread; for one picked up from elsewhere, `picked_up`, `forked` and `matched` (picked by what it was about) |
-| `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
+| `session_opened` | info | `project`, `open` (how many are), `carried_on`: it carried on a recent request's thread; for one picked up from elsewhere, `picked_up`, `forked` and `matched` (picked by what it was about) |
+| `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project`, `another session` |
 | `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
 | `runner_unavailable` | warning | `reason` |
 | `briefed` | info | `job`, `project`, `decisions`, `recalled`: a session's first turn was given the project's notes, and earlier notes its request refers to |
 | `session_noted`, `state_revised` | info | `project`, `file` or `chars`: the core's notes writer |
 | `session_note_failed` | warning | `project`, `reason`: nothing was written |
 | `memory_failed`, `conversation_log_failed` | warning | `job`, `reason` |
+| `links_failed` | warning | `job`, `note`, `reason`: a note couldn't be linked; it still stands |
+| `notes_error` | warning | `job`, `reason`: a session started without its notes |
+| `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
 | `commits_synced` | info | `read`, `changed`, `kept`: commits synced from the runner for the memory |
 | `commits_failed` | warning | `reason`: the commits couldn't be fetched, redacted (so none were kept), stored or indexed |
 | `commits_unreadable` | warning | `reason`: the kept commits couldn't be read, so they start again |
@@ -337,4 +341,8 @@ dispatcher's Grafana dashboard has a Claude Code row built from these.
 The plugin's tests run a real dispatcher with the dispatcher's own test helpers, from the sibling
 folder, against a real runner with a fake Claude Code. `tests/test_sandbox.py` runs the real Claude Code,
 with its hooks and sandbox, against a fake API on this machine, so nothing is sent or billed. It needs
-`bubblewrap` and `socat`, and is the one to watch when updating the SDK.
+`bubblewrap` and `socat`, and is the one to watch when updating the SDK: it also checks that Claude Code still says how much of
+the limits is used, which the SDK has no method for.
+
+`tests/test_needs.py` fails when the dispatcher's version is past what the plugin has been tested with. If the
+rest pass, raise the limit in `src/claude_code/needs.py` and [Works with](#works-with).
