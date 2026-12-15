@@ -10,7 +10,7 @@ from claude_runner import guard, runner as module
 from claude_runner.runner import CARRY_ON, DIRTY, NO_ANSWER, READS, SAID_NO, START_TOOL, Runner
 from claude_runner.server import make_app
 from claude_runner.worktrees import Worktrees
-from fakes import TOKEN, FakeClient, config, git, repo, result
+from fakes import TOKEN, FakeClient, FakeUsage, config, git, repo, result
 
 ROOT = {"command": "ssh render-box 'reboot'", "description": "Restart it"}
 
@@ -185,3 +185,16 @@ def test_answers_come_over_http(tmp_path):
             await turn.read()
             return statuses, bad
     assert asyncio.run(main()) == ([400, 400, 401, 404, 200, 404], [400, 400])
+
+
+def test_a_session_started_over_carries_on_in_the_same_worktree(tmp_path):
+    runner, made = made_by(tmp_path, [start, result("ok", session="old")], [commit, result(session="old")],
+                           [result(session="new")], [result(session="new")])
+    asyncio.run(play(runner))
+    FakeUsage.digests["old"] = "Asked: fix it"
+    asyncio.run(play(runner, after="old", digest=True, model="sonnet", effort="high"))
+    again = asyncio.run(play(runner, resume="new"))
+    assert made[2].options.resume is None and made[2].options.cwd == made[1].options.cwd == made[3].options.cwd
+    assert (made[2].options.model, made[2].options.effort) == ("sonnet", "high")
+    assert "Asked: fix it" in made[2].prompts[0] and made[2].prompts[0].endswith("fix it")
+    assert again[-1]["changes"]["branch"] == "claude/job-12"

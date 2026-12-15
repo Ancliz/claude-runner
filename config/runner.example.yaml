@@ -27,6 +27,8 @@ projects:
 
 # Claude Code's model; leave it out for its own default
 # model: claude-opus-5-5
+# How hard it thinks, unless a session is told otherwise by voice: low, medium, high, xhigh or max
+# effort: medium
 
 # What a session may use without asking, in Claude Code's permission syntax. Anything else is refused
 # while a session is only reading. Edit, Write and NotebookEdit can't be allowed here: see changes

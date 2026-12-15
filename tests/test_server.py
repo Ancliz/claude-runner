@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from claude_runner.runner import Runner
 from claude_runner.server import make_app
-from fakes import TOKEN, FakeClient, FakeStore, config, result, saved
+from fakes import TOKEN, FakeClient, FakeStore, FakeUsage, config, result, saved, used
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -91,3 +91,24 @@ def test_sessions_are_listed(tmp_path):
 
     listed, bad = asyncio.run(main())
     assert [s["session"] for s in listed["sessions"]] == ["a"] and bad == 400
+
+
+def test_model_effort_and_taking_over_are_checked(tmp_path):
+    async def steps(http):
+        out = []
+        for more in ({"model": "--flag"}, {"effort": "huge"}, {"after": 3}, {"after": "a", "resume": "b"},
+                     {"model": "sonnet", "effort": "xhigh"}):
+            r = await http.post("/turns", json={"prompt": "hi", "project": "render-box", **more}, headers=AUTH)
+            out.append(r.status)
+        return out
+
+    assert call(tmp_path, steps) == [400, 400, 400, 400, 200]
+
+
+def test_a_sessions_usage(tmp_path):
+    async def steps(http):
+        FakeUsage.reports["a"] = used(next=7)
+        known, unknown, bad = [await http.get(f"/sessions/{p}", headers=AUTH) for p in ("a/usage", "b/usage", "a/usage?model=--x")]
+        return (await known.json())["usage"]["next"]["five_hour"], await unknown.json(), bad.status
+
+    assert call(tmp_path, steps) == (7, {"usage": None}, 400)

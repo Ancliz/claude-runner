@@ -103,6 +103,29 @@ class FakeStore:
         self.renamed.append((session, title, cwd))
 
 
+class FakeUsage:
+    """What each session has used, by its id: nothing known, unless a test says."""
+    reports: dict[str, Any] = {}
+    digests: dict[str, str] = {}
+
+    def __init__(self, folder: str):
+        FakeUsage.reports, FakeUsage.digests = {}, {}
+
+    async def report(self, session: str, model: str | None = None, recent: bool = True) -> dict[str, Any] | None:
+        return FakeUsage.reports.get(session)
+
+    def digest(self, session: str) -> str | None:
+        return FakeUsage.digests.get(session)
+
+
+def used(next=1.0, context=50_000, cold=False, so_far=2.0, why=None) -> dict[str, Any]:
+    """A report, with the week's shares a tenth of the five hours'."""
+    def both(value: float) -> dict[str, float]:
+        return {"five_hour": value, "seven_day": round(value / 10, 1)}
+    return {"context": context, "cold": cold, "why": why or ("expired" if cold else None), "used": both(so_far),
+            "next": both(next), "later": both(next + 5), "now": both(40.0)}
+
+
 def git(folder, *args, when=None):
     env = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_COMMITTER_NAME": "Test",
            "GIT_COMMITTER_EMAIL": "test@example.invalid", "PATH": "/usr/bin:/bin", "HOME": str(folder)}

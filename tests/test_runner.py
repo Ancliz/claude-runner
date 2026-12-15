@@ -7,12 +7,12 @@ import pytest
 
 from claude_runner.config import MEMORY_TOOLS, ConfigError
 from claude_runner.runner import VOICE, Runner, RunnerError
-from fakes import FakeClient, FakeStore, config, result, saved
+from fakes import FakeClient, FakeStore, FakeUsage, config, result, saved
 
 
-def turn(runner, prompt="why is the render box slow?", project="render-box", resume=None):
+def turn(runner, prompt="why is the render box slow?", project="render-box", resume=None, **more):
     async def main():
-        return [event async for event in runner.turn(prompt, project, resume)]
+        return [event async for event in runner.turn(prompt, project, resume, **more)]
     return asyncio.run(main())
 
 
@@ -22,7 +22,7 @@ def test_a_turn_runs_read_only_in_the_projects_folders(tmp_path):
     events = turn(runner, resume="session-0")
     assert events == [{"event": "tool", "name": "Bash"},
                       {"event": "done", "text": "SAY: The disk is full.\n\nThe render box's disk is at 99%.",
-                       "session": "session-1", "cost_usd": 0.02, "turns": 3, "seconds": events[-1]["seconds"]}]
+                       "session": "session-1", "cost_usd": 0.02, "turns": 3, "seconds": events[-1]["seconds"], "usage": None}]
     client = made[0]
     o = client.options
     assert o.cwd == str(tmp_path / "render-box") and o.add_dirs == [str(tmp_path / "shared")]
@@ -163,3 +163,17 @@ def test_with_the_memory_s_token_a_session_has_the_memory_and_its_tools(tmp_path
     assert o.mcp_servers == {"memory": {"type": "http", "url": "http://127.0.0.1:11437/mcp",
                                         "headers": {"Authorization": "Bearer memory-token"}}}
     assert o.allowed_tools[-5:] == MEMORY_TOOLS and len(set(o.allowed_tools)) == len(o.allowed_tools)
+
+
+def test_a_session_that_only_wrote_another_up_is_not_offered(tmp_path):
+    store = FakeStore([saved("a", str(tmp_path / "render-box"), "Fix the fans")])
+    runner = Runner(config(tmp_path), FakeClient, store)
+    FakeUsage.digests["old"] = "Asked: why?"
+    runner.client = lambda options: FakeClient(options, [result(text="", structured={"title": "x"}, session="sum")])
+    turn(runner, after="old", digest=True, schema={"type": "object"})
+    [(session, title, _)] = store.renamed
+    assert session == "sum"
+    info = saved("sum", str(tmp_path / "render-box"), "x")
+    info.custom_title = title
+    store.saved.insert(0, info)
+    assert [s["session"] for s in runner.sessions()] == ["a"]

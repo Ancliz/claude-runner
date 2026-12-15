@@ -8,6 +8,7 @@ import pytest
 
 from claude_runner import guard, runner as module
 from claude_runner.runner import SAID_NO, START_TOOL, Runner, sdk_client
+from claude_runner.usage import Usage, ask_claude_code, limits
 from fake_api import FakeApi
 from fakes import config, git, repo
 
@@ -53,7 +54,7 @@ def test_changes_stay_in_the_worktree_and_root_s_command_waits_for_a_yes(tmp_pat
         runner = Runner(config(tmp_path, changes=["render-box"], setting_sources=["project"]), client)
         answers, events = [False, True], []
         try:
-            async for event in runner.turn("fix it", "render-box", branch="job-1"):
+            async for event in runner.turn("fix it", "render-box", branch="job-1", effort="high"):
                 events.append(event)
                 if event["event"] == "ask":
                     runner.answer(event["id"], answers.pop(0))
@@ -73,3 +74,21 @@ def test_changes_stay_in_the_worktree_and_root_s_command_waits_for_a_yes(tmp_pat
     branches = subprocess.run(["git", "-C", str(yours), "for-each-ref", "--format=%(refname:short) %(subject)", "refs/heads"],
                               capture_output=True, text=True).stdout.split("\n")[:3]
     assert branches == ["claude/job-1 fix: it", "dev one", "main one"]
+    # What it saved can be read for what it used, and for a handoff
+    usage = Usage(str(tmp_path / "kept"), no_limits, str(home / "projects"))
+    report, digest = asyncio.run(usage.report(done["session"])), usage.digest(done["session"])
+    assert report is not None and report["context"] == 2 and report["why"] != "elsewhere"
+    assert digest is not None and digest.startswith("Asked: fix it") and "SAY: Fixed." in digest and "fix.py" in digest
+
+
+async def no_limits():
+    return {}
+
+
+def test_claude_code_still_says_what_is_used(tmp_path, monkeypatch):
+    """The SDK has no method for this, so a new version could drop it. A made-up key has no limits to say."""
+    for name, value in (("ANTHROPIC_API_KEY", "fake"), ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9"),
+                        ("CLAUDE_CONFIG_DIR", str(tmp_path)), ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")):
+        monkeypatch.setenv(name, value)
+    answer = asyncio.run(ask_claude_code())
+    assert "rate_limits" in answer and limits(answer) == {}

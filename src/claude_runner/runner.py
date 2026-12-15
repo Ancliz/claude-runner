@@ -23,6 +23,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions, ClaudeSDKCli
 
 from claude_runner.config import EDITING, MEMORY_TOOLS, PRIVATE, Config, ConfigError
 from claude_runner.guard import Guard, Verdict
+from claude_runner.usage import Usage
 from claude_runner.worktrees import Worktree, WorktreeError, Worktrees
 
 log = logging.getLogger("claude_runner")
@@ -109,6 +110,18 @@ def sdk_client(options: ClaudeAgentOptions) -> Client:
 OPEN_SECONDS = 120
 # What the runner titles a session it starts, so it's easy to find in `claude --resume` and editors
 TITLE_PREFIX = "Voice: "
+# What it titles one that only wrote another up, from its digest: nothing to carry on, so it isn't offered
+WRITE_UP = "Write-up"
+# Put before a prompt that carries on from another session, without rereading it
+HANDED_OVER = """\
+This carries on from an earlier Claude Code session, which had grown too expensive to reread. Here's what was asked \
+and answered in it, from its transcript, without the work in between. Check anything you rely on.
+
+{digest}
+
+===
+
+"""
 
 
 class Saved(Protocol):
@@ -144,6 +157,9 @@ class Turn:
     branch: str | None
     approvals: bool
     deadline: float
+    model: str | None = None
+    effort: str | None = None
+    after: str | None = None  # the session it takes over from, whose folder it runs in if it has no project
     worktree: Worktree | None = None
     events: asyncio.Queue[Any] = field(default_factory=asyncio.Queue[Any])
     cap: asyncio.Timeout | None = None
@@ -155,7 +171,7 @@ class Runner:
     tests."""
 
     def __init__(self, config: Config, client: Callable[[ClaudeAgentOptions], Client] = sdk_client,
-                 store: Saved | None = None):
+                 store: Saved | None = None, usage: Usage | None = None):
         self.config = config
         self.client = client
         self.store: Saved = store or Store()
@@ -163,6 +179,7 @@ class Runner:
         self.running = 0  # turns running now, for /metrics
         self.worktrees = Worktrees(config.worktrees)
         self.wrapper = os.path.join(config.worktrees, ".runner", "unsandboxed")
+        self.usage = usage or Usage(os.path.dirname(self.wrapper))
         self.asked: dict[str, asyncio.Future[bool | None]] = {}  # questions waiting for an answer, by id
 
     def sessions(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -172,6 +189,8 @@ class Runner:
         now = time.time()
         out: list[dict[str, Any]] = []
         for info in self.store.list(limit * 5):
+            if info.custom_title == TITLE_PREFIX + WRITE_UP:
+                continue
             project = self.worktrees.project_of(info.cwd)
             if project is None and not self.config.allows(info.cwd):
                 continue
@@ -206,7 +225,8 @@ class Runner:
         ConfigError for a project with no folders, or a session that can't be resumed."""
         c = self.config
         worktree = turn.worktree if turn is not None else None
-        where = [worktree.cwd] if worktree is not None else self.where(project, resume)
+        where = [worktree.cwd] if worktree is not None else self.where(
+            project, resume or (turn.after if turn is not None and project is None else None))
         servers: dict[str, McpServerConfig] = {}
         allowed = list(c.allowed_tools)
         if c.memory_token:
@@ -224,7 +244,8 @@ class Runner:
             add_dirs=list(where[1:]),
             resume=resume,
             fork_session=fork and resume is not None,
-            model=c.model,
+            model=(turn.model if turn is not None else None) or c.model,
+            effort=(turn.effort if turn is not None else None) or c.effort,  # pyright: ignore[reportArgumentType]
             permission_mode="dontAsk",
             allowed_tools=allowed,
             mcp_servers=servers,
@@ -342,20 +363,32 @@ class Runner:
 
     async def turn(self, prompt: str, project: str | None, resume: str | None = None,
                    schema: dict[str, Any] | None = None, fork: bool = False, title: str | None = None,
-                   branch: str | None = None, approvals: bool = False) -> AsyncIterator[dict[str, Any]]:
+                   branch: str | None = None, approvals: bool = False, model: str | None = None,
+                   effort: str | None = None, after: str | None = None,
+                   digest: bool = False) -> AsyncIterator[dict[str, Any]]:
         """One turn: yields {"event": "tool", "name": ...} for each tool used, {"event": "ask", "id": ...,
         "question": ...} for each call that needs a spoken yes, for answer(), then {"event": "done",
         "text": ..., "session": ..., "cost_usd": ..., "turns": ..., "seconds": ...}, with "changes" if the
         session has changed anything (see worktrees.Worktrees.changes). With `schema`, a JSON Schema, the
         answer is structured to it, as "structured" in the done event. `branch` names the branch for a
         session that starts changing things, which it can't without, and `approvals` has every edit and
-        command there asked about. Raises RunnerError, and ConfigError for a project with no folders.
+        command there asked about. `model` and `effort` are the config's unless given.
+
+        `after` is a session this new one takes over from: it carries on in that one's worktree, if it has
+        one, and with `digest` is given its requests and answers first (see usage.Usage.digest). The done
+        event has "usage", what the session has used of the subscription and will (see usage.Usage.report),
+        or null if that can't be told. Raises RunnerError, and ConfigError for a project with no folders.
         Closing the generator (the dispatcher went away, or cancelled the job) stops the turn."""
         async with self.slots:
             self.running += 1
             try:
                 turn = Turn(project, branch, approvals, asyncio.get_running_loop().time() + self.config.minutes * 60,
-                            self.worktrees.get(resume) if schema is None else None)
+                            model, effort, after, self.worktrees.get(resume or after) if schema is None else None)
+                if after is not None and digest:
+                    said = await asyncio.to_thread(self.usage.digest, after)
+                    if said is None:
+                        raise RunnerError("the session to carry on from has no transcript")
+                    prompt = HANDED_OVER.replace("{digest}", said) + prompt
                 started = turn.worktree
                 if started is not None:
                     self.put_wrapper()
@@ -367,7 +400,9 @@ class Runner:
                         continue
                     first = event
                 assert first is not None  # or run raised
-                if title and (resume is None or fork):
+                if schema is not None and after is not None:
+                    self.title(first["session"], WRITE_UP, str(options.cwd))
+                elif title and (resume is None or fork):
                     self.title(first["session"], title, str(options.cwd))
                 worktree = turn.worktree
                 if worktree is not None:
@@ -386,9 +421,20 @@ class Runner:
                                  "seconds": round(first["seconds"] + event["seconds"], 1),
                                  "cost_usd": (first["cost_usd"] or 0) + (event["cost_usd"] or 0)}
                 changes = await self.worktrees.changes(worktree) if worktree is not None else None
-                yield {**first, **({"changes": changes} if changes else {})}
+                usage = await self.report(first["session"], model, False) if schema is None else None
+                yield {**first, "usage": usage, **({"changes": changes} if changes else {})}
             finally:
                 self.running -= 1
+
+    async def report(self, session: str, model: str | None, recent: bool) -> dict[str, Any] | None:
+        """What a session has used and will (see usage.Usage.report). A failure is logged, and is None: it
+        never costs an answer."""
+        try:
+            return await self.usage.report(session, model or self.config.model, recent)
+        except Exception as err:
+            log.warning("couldn't work out what a session has used: %s", type(err).__name__,
+                        extra={"event": "usage_failed", "reason": type(err).__name__})
+            return None
 
     async def run(self, options: ClaudeAgentOptions, prompt: str, turn: Turn,
                   resume: str | None, structured: bool) -> AsyncIterator[dict[str, Any]]:

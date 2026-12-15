@@ -7,6 +7,8 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
     GET  /sessions {"sessions": [...]}: the most recent Claude Code sessions that may be continued,
                    wherever they were started (?limit=, default 10; see runner.Runner.sessions)
+    GET  /sessions/{id}/usage  {"usage": ...}: what a session has used of the subscription, and what its next
+                   turn is likely to, with ?model= if it's changing (see usage.Usage.report), or null
     GET  /commits  {"commits": [...]}: every commit in the projects' repos, or with ?since= (an ISO
                    time) those committed since (see commits.commits)
     POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null,
@@ -14,14 +16,16 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
                     "fork": true to branch the resumed session, "title": a title for a new one,
                     "branch": a name, like job-12, for the branch claude/job-12 if the session starts
                     changing things, which it can't without, "approvals": true to have every edit and
-                    command there asked about}
+                    command there asked about, "model" and "effort": the config's if left out, "after": a
+                    session id this new one takes over from, with its worktree, "digest": true to be given
+                    that one's requests and answers first}
                    A session resumed without a project runs in the folder it ran in.
                    streams one JSON line per event (see runner.Runner.turn), ending with "done" or
                    {"event": "error", "message": ...}. Closing the connection stops the turn.
     POST /approvals/{id}  {"answer": true, false or null}: the spoken answer to an "ask" event's
                    question; 404 if it isn't waiting any more"""
 
-import hmac, json, logging
+import hmac, json, logging, re
 from datetime import datetime
 from typing import Any
 
@@ -29,13 +33,14 @@ from aiohttp import web
 
 from claude_runner import VERSION
 from claude_runner.commits import commits as read_commits
-from claude_runner.config import ConfigError
+from claude_runner.config import EFFORTS, ConfigError
 from claude_runner.runner import Runner, RunnerError
 from claude_runner.worktrees import NAME
 
 log = logging.getLogger("claude_runner")
 
 RUNNER = web.AppKey("runner", Runner)
+MODEL = re.compile(r"[a-z0-9][a-z0-9.\-]{0,60}(\[1m\])?")
 
 
 @web.middleware
@@ -81,6 +86,13 @@ async def sessions(request: web.Request) -> web.Response:
     return web.json_response({"sessions": request.app[RUNNER].sessions(limit)})
 
 
+async def usage(request: web.Request) -> web.Response:
+    model = request.query.get("model")
+    if model is not None and not MODEL.fullmatch(model):
+        return web.json_response({"error": "model must be a model's name"}, status=400)
+    return web.json_response({"usage": await request.app[RUNNER].report(request.match_info["id"], model, True)})
+
+
 async def commits(request: web.Request) -> web.Response:
     since = request.query.get("since")
     try:
@@ -119,15 +131,24 @@ async def turns(request: web.Request) -> web.StreamResponse:
         return web.json_response({"error": "branch must be a name like job-12, or null"}, status=400)
     if not isinstance(approvals, bool):
         return web.json_response({"error": "approvals must be true or false"}, status=400)
+    model, effort, after = body.get("model"), body.get("effort"), body.get("after")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if model is not None and not (isinstance(model, str) and MODEL.fullmatch(model)):
+        return web.json_response({"error": "model must be a model's name or null"}, status=400)
+    if effort is not None and effort not in EFFORTS:
+        return web.json_response({"error": f"effort must be one of {', '.join(EFFORTS)}, or null"}, status=400)
+    if after is not None and (not isinstance(after, str) or resume is not None):
+        return web.json_response({"error": "after must be a session id or null, and not with resume"}, status=400)
+    digest = body.get("digest") is True  # pyright: ignore[reportUnknownMemberType]
     runner = request.app[RUNNER]
     try:
-        runner.where(project, resume)  # pyright: ignore[reportUnknownArgumentType]
+        runner.where(project, resume or (after if project is None else None))  # pyright: ignore[reportUnknownArgumentType]
     except ConfigError as err:
         return web.json_response({"error": str(err)}, status=404)
     response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
     await response.prepare(request)
     try:
-        async for event in runner.turn(prompt, project, resume, schema, fork, title, branch, approvals):  # pyright: ignore[reportUnknownArgumentType]
+        async for event in runner.turn(prompt, project, resume, schema, fork, title, branch, approvals, model,  # pyright: ignore[reportUnknownArgumentType]
+                                       effort, after, digest):  # pyright: ignore[reportUnknownArgumentType]
             await response.write(line(event))
     except (RunnerError, ConfigError) as err:
         await response.write(line({"event": "error", "message": str(err)}))
@@ -155,6 +176,7 @@ def make_app(runner: Runner) -> web.Application:
     app.router.add_get("/metrics", metrics)
     app.router.add_get("/projects", projects)
     app.router.add_get("/sessions", sessions)
+    app.router.add_get("/sessions/{id}/usage", usage)
     app.router.add_get("/commits", commits)
     app.router.add_post("/turns", turns)
     app.router.add_post("/approvals/{id}", approvals)

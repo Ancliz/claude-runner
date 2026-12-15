@@ -29,6 +29,10 @@ WORKTREES = "~/.local/share/claude-runner/worktrees"
 PRIVATE = "~/.config/claude-runner"
 
 
+# How hard Claude can be told to think, least first
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+
 class ConfigError(ValueError):
     """The config can't be used; the message says where."""
 
@@ -47,6 +51,7 @@ class Config:
     host: str = "127.0.0.1"
     port: int = 11438
     model: str | None = None
+    effort: str | None = None  # how hard a session thinks, one of EFFORTS, unless its turn says
     allowed_tools: list[str] = field(default_factory=lambda: list(READ_ONLY))
     disallowed_tools: list[str] = field(default_factory=list[str])
     setting_sources: list[str] = field(default_factory=lambda: ["user", "project", "local"])
@@ -127,7 +132,7 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
     if not isinstance(raw, dict):
         raise ConfigError("the config must be a mapping")
     raw = cast(dict[str, Any], raw)
-    known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
+    known = {"listen", "projects", "default", "model", "effort", "allowed_tools", "disallowed_tools", "setting_sources",
              "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url", "repos", "repos_exclude",
              "changes", "worktrees", "domains", "blocked_hosts"}
     unknown = sorted(set(raw) - known)
@@ -163,6 +168,9 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
     model = raw.get("model")
     if model is not None and not isinstance(model, str):
         raise ConfigError("model must be a model's name")
+    effort = raw.get("effort")
+    if effort is not None and effort not in EFFORTS:
+        raise ConfigError(f"effort must be one of {', '.join(EFFORTS)}")
     memory_url = raw.get("memory_url", MEMORY_URL)
     if not isinstance(memory_url, str) or not memory_url.startswith(("http://", "https://")):
         raise ConfigError("memory_url must be the dispatcher's memory server, like http://127.0.0.1:11437/mcp")
@@ -180,6 +188,7 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         host=str(listen.get("host", "127.0.0.1")),
         port=port,
         model=model,
+        effort=effort,
         allowed_tools=allowed,
         disallowed_tools=sorted(set(strings(raw.get("disallowed_tools"), "disallowed_tools"))),
         setting_sources=strings(raw.get("setting_sources", ["user", "project", "local"]), "setting_sources"),
