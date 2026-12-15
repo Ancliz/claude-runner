@@ -6,4 +6,4 @@ requests by voice through its claude_code plugin.
     server.py   the HTTP API the plugin calls
     logsetup.py logging, shared unchanged with the dispatcher"""
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"

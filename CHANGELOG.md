@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-15
+
+Several Claude Code sessions by voice, each with its own model and effort, with warnings before one uses a
+lot of the subscription and handoffs to a fresh one.
+
+### Added
+
+- Up to three sessions can be open at once, and they outlast a dispatcher restart. By voice: start a new one,
+  with a name if you like, switch between them and list them.
+- Each session has its own model and effort, set by voice. `effort` in the config is what new ones start
+  with.
+- Before a question likely to use more than 5% of the 5-hour or weekly limit, such as one in a stale session, it
+  asks aloud whether to start a fresh session from a handoff instead.
+- Answers say when a session has used another 5% of a limit, and when it's long enough to start over.
+  "How much has this session used?" says it any time.
+- "Start fresh" starts a session over from a handoff note, in the same worktree.
+- "Stop Claude Code" stops the turn that's running.
+- `script.manage_claude_code`, in the Home Assistant package, for the local model.
+- `GET /sessions/{id}/usage`, and `model`, `effort`, `after` and `digest` on `POST /turns`.
+
+### Changed
+
+- Opening a session on another project leaves the first one open.
+- A stale session is written up from its transcript when it closes, rather than by rereading it.
+
+### Fixed
+
+- Cancelling a turn stops Claude Code straight away. It used to carry on until it next had something to
+  send.
+
 ## 0.1.3 - 2026-12-15
 
 Claude Code sessions can change things, in a git worktree of their own. The plugin needs dispatcher
