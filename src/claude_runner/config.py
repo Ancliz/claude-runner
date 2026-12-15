@@ -19,8 +19,8 @@ DROP_ENV = ["CLAUDE_RUNNER_TOKEN", "CLAUDE_RUNNER_MEMORY_TOKEN", "DISPATCH_MCP_T
 # The dispatcher's memory server, as a session reaches it, and its tools, which a session is allowed when
 # the runner has the memory's token
 MEMORY_URL = "http://127.0.0.1:11437/mcp"
-MEMORY_TOOLS = ["mcp__memory__search_memory", "mcp__memory__read_memory", "mcp__memory__link_memory",
-                "mcp__memory__propose_decision"]
+MEMORY_TOOLS = ["mcp__memory__search_memory", "mcp__memory__read_memory", "mcp__memory__remember",
+                "mcp__memory__link_memory", "mcp__memory__propose_decision"]
 
 
 class ConfigError(ValueError):

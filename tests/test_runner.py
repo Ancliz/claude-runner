@@ -162,4 +162,4 @@ def test_with_the_memory_s_token_a_session_has_the_memory_and_its_tools(tmp_path
     o = made[0].options
     assert o.mcp_servers == {"memory": {"type": "http", "url": "http://127.0.0.1:11437/mcp",
                                         "headers": {"Authorization": "Bearer memory-token"}}}
-    assert o.allowed_tools[-4:] == MEMORY_TOOLS and len(set(o.allowed_tools)) == len(o.allowed_tools)
+    assert o.allowed_tools[-5:] == MEMORY_TOOLS and len(set(o.allowed_tools)) == len(o.allowed_tools)
