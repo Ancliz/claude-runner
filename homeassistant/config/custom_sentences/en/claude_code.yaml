@@ -13,6 +13,53 @@ intents:
           - "let's work on [the] {project} [project] with <claude> code"
           - "(start|open) [a] <claude> code session (on|for|in) [the] {project} [project]"
           - "(get|bring) <claude> code (on|onto) [the] {project} [project]"
+  ClaudeCodeNew:
+    data:
+      - sentences:
+          - "(start|open) a new [<claude> code] session (on|for|in) [the] {project}"
+          - "(start|open) a new [<claude> code] session (on|for|in) [the] {project} (called|named) {name}"
+  ClaudeCodeSwitch:
+    data:
+      - sentences:
+          - "(switch|change|go back|go) to [the|my] {about} session"
+          - "(switch|change|go back|go) to [the|my] [<claude> code] session (about|on|for|called) {about}"
+  ClaudeCodeList:
+    data:
+      - sentences:
+          - "(what|which) [<claude> code] sessions (are|do I have) open"
+          - "list [my|the] [open] [<claude> code] sessions"
+  ClaudeCodeSettings:
+    data:
+      - sentences:
+          - "(use|set|change to|switch to) {effort} effort"
+          - "(set|change) [the] effort to {effort}"
+          - "(use|change to|switch to) {model} [with {effort} effort]"
+          - "(set|change) [the] model to {model}"
+          - "(set|switch|change) <claude> code to {model}"
+          - "(what|which) (model|effort) is <claude> code (on|using)"
+          - "what's <claude> code set to"
+  ClaudeCodeUsage:
+    data:
+      - sentences:
+          - "how much (has|is|will) (this|the) [<claude> code] session (used|using|use)"
+          - "how much [of my] <claude> (usage|quota|limit) (has this session used|have I used|is left|is used)"
+          - "how (big|long) is (this|the) [<claude> code] session"
+  ClaudeCodeFresh:
+    data:
+      - sentences:
+          - "start fresh"
+          - "start [a] fresh [<claude> code] session"
+          - "start (this|the) session over"
+          - "hand [this|it] (off|over) to a (new|fresh) session"
+  ClaudeCodeAnyway:
+    data:
+      - sentences:
+          - "(carry on|go ahead|continue) anyway"
+  ClaudeCodeStop:
+    data:
+      - sentences:
+          - "(stop|interrupt) <claude> code"
+          - "(stop|cancel) what <claude> code is doing"
   ClaudeCodeContinue:
     data:
       - sentences:
@@ -36,5 +83,18 @@ lists:
     wildcard: true
   about:
     wildcard: true
+  name:
+    wildcard: true
+  model:
+    values: [fable, opus, sonnet, haiku]
+  effort:
+    values:
+      - low
+      - medium
+      - high
+      - in: "(extra high|x high)"
+        out: xhigh
+      - in: "(max|maximum)"
+        out: max
 expansion_rules:
   claude: "(claude|claud|clyde)"

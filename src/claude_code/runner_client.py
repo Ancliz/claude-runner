@@ -11,6 +11,8 @@ import aiohttp
 PROJECTS_SECONDS = 60
 # Reading every repo's commits can take a while
 COMMITS_SECONDS = 120
+# Reading the quota starts Claude Code, and the first look at the transcripts takes a second or two
+USAGE_SECONDS = 20
 
 
 class RunnerUnavailable(Exception):
@@ -70,6 +72,21 @@ class RunnerClient:
         items = cast(list[Any], found)
         return [cast(dict[str, Any], i) for i in items if isinstance(i, dict) and isinstance(cast(dict[str, Any], i).get("session"), str)]
 
+    async def usage(self, session: str, model: str | None = None) -> dict[str, Any] | None:
+        """What a Claude Code session has used of the subscription, and its next turn is likely to (see
+        claude_runner.usage.Usage.report). None if the runner can't tell. Raises RunnerUnavailable."""
+        try:
+            async with asyncio.timeout(USAGE_SECONDS):
+                async with self.http().get(f"{self.url}/sessions/{session}/usage",
+                                           params={"model": model} if model else {}) as response:
+                    if response.status != 200:
+                        raise RunnerUnavailable(f"the runner answered {response.status}")
+                    body = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise RunnerUnavailable(f"the runner can't be reached ({type(err).__name__})") from None
+        found: Any = cast(dict[str, Any], body).get("usage") if isinstance(body, dict) else None
+        return cast(dict[str, Any], found) if isinstance(found, dict) else None
+
     async def commits(self, since: datetime | None = None) -> list[dict[str, Any]]:
         """The commits in the projects' repos, or those committed since `since`, as the runner reads
         them (claude_runner.commits). Raises RunnerUnavailable."""
@@ -102,13 +119,16 @@ class RunnerClient:
     async def turn(self, prompt: str, project: str | None, resume: str | None,
                    schema: dict[str, Any] | None = None, fork: bool = False,
                    title: str | None = None, branch: str | None = None,
-                   approvals: bool = False) -> AsyncIterator[dict[str, Any]]:
+                   approvals: bool = False, model: str | None = None, effort: str | None = None,
+                   after: str | None = None, digest: bool = False) -> AsyncIterator[dict[str, Any]]:
         """The turn's events, as the runner sends them. Raises RunnerUnavailable."""
         try:
             async with self.http().post(f"{self.url}/turns",
                                         json={"prompt": prompt, "project": project, "resume": resume,
                                               "schema": schema, "fork": fork, "title": title,
-                                              "branch": branch, "approvals": approvals}) as response:
+                                              "branch": branch, "approvals": approvals,
+                                              "model": model, "effort": effort, "after": after,
+                                              "digest": digest}) as response:
                 if response.status != 200:
                     try:
                         reason = (await response.json()).get("error")

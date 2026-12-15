@@ -43,6 +43,15 @@ SCHEMA: dict[str, Any] = {
 }
 
 
+# Asked for too when another session carries straight on
+HANDOFF: dict[str, Any] = {
+    "type": "string",
+    "description": "What the next session needs to carry straight on, in Markdown: the files and lines that matter, the "
+                   "commands that worked, what was tried and didn't, and what the user asked for or ruled out"}
+HANDOFF_SCHEMA: dict[str, Any] = {**SCHEMA, "properties": {**SCHEMA["properties"], "handoff": HANDOFF},
+                                  "required": [*SCHEMA["required"], "handoff"]}
+
+
 def summary_prompt(state: str, budget: int, project: bool = True) -> str:
     """The closing turn's request. `state` is the project's state.md as it stands; without a project
     there's none to revise."""
@@ -98,6 +107,8 @@ def note(project: str | None, summary: dict[str, Any], opened: datetime, closed:
     elif unfiled:
         parts.append("## Decisions\n\n" + "\n".join(
             f"- **{title.strip()}:** {' '.join(body.split())}" for title, body in unfiled))
+    if str(summary.get("handoff") or "").strip():
+        parts.append(f"## Handoff\n\n{summary['handoff'].strip()}")
     parts.append("## Open threads\n\n" + bullets(summary["open_threads"], "None."))
     parts.append(f"## Next step\n\n{summary['next_step'].strip() or 'None.'}")
     if commits:
@@ -144,14 +155,17 @@ def valid(summary: Any) -> dict[str, Any] | None:
 
 
 def background(project: str, state: str, latest: tuple[str, str] | None, hits: list[Hit],
-               recalled: Sequence[Item] = ()) -> str | None:
+               recalled: Sequence[Item] = (), handoff: str | None = None) -> str | None:
     """What a new session's first turn is given before the request: where the project stands, where
     the last session left off, the decisions that match the request, and earlier notes it clearly
-    refers to. All of it as stored, redacted. None if the notes have nothing."""
+    refers to. With `handoff`, the note of the session it takes over from, it has that instead of the last
+    session's. All of it as stored, redacted. None if the notes have nothing."""
     parts: list[str] = []
     if state.strip():
         parts.append(f"Where the project {project} stands, from the household's notes:\n\n{state.strip()}")
-    if latest is not None:
+    if handoff is not None:
+        parts.append(f"You're taking over from an earlier Claude Code session. Its handoff note:\n\n{handoff.strip()}")
+    elif latest is not None:
         name, text = latest
         found = sections(text)
         left = [f"### {heading.capitalize()}\n\n{found[heading]}" for heading in ("open threads", "next step")

@@ -1,6 +1,7 @@
 # The claude_code plugin's side of Home Assistant: copy next to claude.yaml in packages/. It needs
 # claude.yaml's script.claude_voice. Expose hand_to_claude_code to Assist (Settings → Voice
-# assistants → Expose), so the local model can hand requests over.
+# assistants → Expose), so the local model can hand requests over, and manage_claude_code, so it can
+# change between sessions and their settings when what you say matches none of the sentences.
 
 input_boolean:
   # While it's on, every edit and command of a session that changes things needs a spoken yes; while it's
@@ -38,6 +39,51 @@ script:
             action: claude_code
             request: "{{ request }}"
             project: "{{ project | default('') }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  manage_claude_code:
+    alias: Manage Claude Code sessions
+    description: >-
+      Opens, changes between, lists, starts over, stops or closes Claude Code sessions, says what one has
+      used of the Claude limits, or sets its model or effort. Only when the user asks for that: what they
+      want worked on goes to hand_to_claude_code. Say only what this returns.
+    icon: mdi:console-network
+    mode: parallel
+    fields:
+      do:
+        description: >-
+          open goes back to a project's session or opens one; new always opens another; switch changes to
+          one that's open; continue picks up a saved one; fresh starts the session over from a handoff;
+          settings sets the model or effort, or says them.
+        required: true
+        selector:
+          select:
+            options: [open, new, switch, continue, list, settings, usage, fresh, stop, close]
+      target:
+        description: The project, name or subject of the session, if the user said one.
+        selector:
+          text:
+      model:
+        description: For settings, if the user named one.
+        selector:
+          select:
+            options: [fable, opus, sonnet, haiku]
+      effort:
+        description: For settings, how hard to think, if the user said.
+        selector:
+          select:
+            options: [low, medium, high, xhigh]
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_manage
+            do: "{{ do }}"
+            target: "{{ target | default('') }}"
+            model: "{{ model | default('') }}"
+            effort: "{{ effort | default('') }}"
         response_variable: result
       - stop: Done
         response_variable: result
@@ -96,6 +142,100 @@ intent_script:
         data:
           body:
             action: claude_code_done
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeNew:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_session
+            project: "{{ project }}"
+            new: true
+            name: "{{ name | default('') }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeSwitch:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_switch
+            about: "{{ about }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeList:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_list
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeSettings:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_settings
+            model: "{{ model | default('') }}"
+            effort: "{{ effort | default('') }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeUsage:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_usage
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeFresh:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_fresh
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeAnyway:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_anyway
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCodeStop:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: claude_code_stop
         response_variable: result
       - stop: Done
         response_variable: result

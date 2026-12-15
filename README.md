@@ -135,8 +135,8 @@ For the memory, put `CLAUDE_RUNNER_MEMORY_TOKEN`'s value (`install.sh` makes one
 
 Copy `homeassistant/packages/claude_code.yaml` next to `claude.yaml` in `packages/`, and
 `homeassistant/custom_sentences/en/claude_code.yaml` into `custom_sentences/en/`. Expose
-`script.hand_to_claude_code` to Assist, so the local model can hand requests over, and restart Home
-Assistant.
+`script.hand_to_claude_code` to Assist, so the local model can hand requests over, and
+`script.manage_claude_code`, so it can manage sessions, and restart Home Assistant.
 
 "Ask Claude Code …" is also matched by the dispatcher's "ask Claude …" sentence, with "code" as the
 start of the request. Check which one Home Assistant picks before relying on it.
@@ -174,10 +174,51 @@ mode.
   turn itself off for quiet.
 - Asking how it's going while it's still working says so, without asking it again.
 - "We're done with Claude Code" closes it. It also closes after twenty minutes idle with the focus, or
-  an hour without. Opening one on another project closes the first.
+  an hour without.
 
-Only one session is open at a time, and it's forgotten if the dispatcher restarts (its turns are
-still in the jobs, and a request soon after carries on).
+### Several sessions
+
+Up to three can be open, at most one with the focus. Opening a fourth closes the one quiet longest. They're
+kept if the dispatcher restarts.
+
+| Say | |
+| --- | --- |
+| "Start a new session on the render box", "… called noise" | Opens another, even on the same project. "Let's work on the render box with Claude Code" goes back to the one that's open |
+| "Switch to the garden session", "go back to the session about the disks" | Gives that one the focus, by its name, its project or what it's about. Naming its project in a question does too |
+| "What sessions are open?" | Lists them, and says which are working |
+| "Use high effort", "switch to Sonnet", "use Opus with low effort" | Sets this session's, from its next question: low, medium, high, extra high or max, and Fable, Opus, Sonnet or Haiku. New sessions start with the config's `model` and `effort` |
+| "What model is Claude Code using?" | Says them |
+| "How much has this session used?" | See below |
+| "Start fresh" | Starts the session over from a handoff |
+| "Stop Claude Code" | Stops what it's working on, and anything waiting behind that. The session stays open |
+
+An answer from a session that isn't the one you're talking to starts with which it's from. Expose
+`script.manage_claude_code` to Assist and the local model can do most of this when you put it another way. It
+can't set max effort, or go ahead with an expensive request: those take your own words.
+
+### What sessions cost
+
+Each question sends Claude the whole session again. That's nearly free while the session is cached, which
+lasts an hour after its last answer. After that, or if the model changes, or it was last used at the keyboard, the next
+question pays for all of it.
+
+- **Before a question likely to use more than 5% of your 5-hour or weekly limit,** it asks: "The render box
+  session has gone stale, so Claude has to reread all of it: 240 thousand tokens. Carrying on would use
+  about 9 percent of your 5 hour limit. Shall I start a fresh one with a handoff instead?" Yes starts over,
+  no carries on. With no answer, or no satellite to ask on, nothing is sent until you say "start fresh" or
+  "carry on anyway".
+- **As a session grows,** its answer says so each time it has used another 5% of either limit, and once it
+  holds 150,000 tokens, suggests starting over. The written answer always ends with the figures.
+- **Starting over** writes the session up in the notes, with what the next one needs to carry on, and a new
+  Claude Code session starts from that, in the same worktree if there was one. A session that's still cached
+  writes its own note. A stale one would have to be reread to do that, so a new session writes it from the
+  old one's requests and answers instead. Closing a stale session does the same.
+
+How far to trust the figures: Claude Code says how much of each limit is used, but not what a question will
+take. That's an estimate, from what everything in Claude Code's transcripts on this machine would cost at
+API prices against how much of the limit it used, and from the session's last five turns. Use elsewhere, such as
+claude.ai, makes it come out high. A question that turns into a lot of work can go well past it. With an API
+key there are no limits to compare with, so it only says the tokens, and never asks.
 
 ### Sessions started elsewhere
 
@@ -236,6 +277,8 @@ The runner logs to the console (the journal, under systemd), or wherever its `lo
 | `worktrees_unreadable` | warning | `reason`: which sessions have worktrees is lost, so they're back to reading |
 | `call_refused` | info | `project`, `tool`: the rules refused a tool call; never what it was |
 | `approval` | info | `project`, `answer` (`yes`, `no`, or null), `seconds` waited |
+| `quota_failed` | warning | `reason`: Claude Code didn't say how much of the limits is used, so there are no percentages |
+| `usage_failed` | warning | `reason`: what a session used couldn't be worked out |
 | `title_failed` | warning | `reason`: a session it started couldn't be titled |
 | `commits_read` | info | `commits`: commits read for `/commits` |
 | `git_failed` | warning | `reason`: git couldn't run, or took too long in a repo |
@@ -250,6 +293,11 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | --- | --- | --- |
 | `claude_code_queued` | info | `job`, `project`, `follow_up`, `in_session` |
 | `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
+| `claude_code_cost` | info | `job`, `percent` (of a limit, its next turn), `stale`, `tokens`, `answer` (`fresh`, `carry_on`, or null for neither, so it wasn't sent) |
+| `session_handed_over` | info | `project`, `noted`: false if it starts from the transcript, since the note failed |
+| `session_settings` | info | `model`, `effort` |
+| `usage_unknown` | warning | `reason`: the runner couldn't be asked, so nothing was asked about |
+| `sessions_unreadable`, `sessions_unkept` | warning | `reason`: which sessions are open was lost, or will be on a restart |
 | `claude_code_approval` | info | `job`, `answer` (`yes`, `no`, or null for neither, or no satellite) |
 | `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread; for one picked up from elsewhere, `picked_up`, `forked` and `matched` (picked by what it was about) |
 | `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
