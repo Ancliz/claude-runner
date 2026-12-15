@@ -30,7 +30,9 @@ def main() -> None:
              len(config.projects), "with the household's memory" if config.memory_token else "without the memory",
              extra={"event": "started", "projects": len(config.projects), "dropped_env": dropped,
                     "memory": bool(config.memory_token)})
-    web.run_app(make_app(Runner(config)), host=config.host, port=config.port, print=None)
+    # A turn stops as soon as the dispatcher drops its connection, rather than working on, and using the
+    # subscription, until it next has something to send
+    web.run_app(make_app(Runner(config)), host=config.host, port=config.port, print=None, handler_cancellation=True)
 
 
 if __name__ == "__main__":
