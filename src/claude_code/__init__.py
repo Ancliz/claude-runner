@@ -59,6 +59,15 @@ SYNC_MINUTES = 30
 # The longest a turn may take here, whatever the runner's own cap
 TURN_MINUTES = float(os.environ.get("CLAUDE_CODE_MINUTES", "30"))
 
+# On, every edit and command of a session that changes things needs a spoken yes; off, only root's and sudo's
+# on other machines do
+APPROVALS = "input_boolean.claude_code_approvals"
+# Said once a question has its answer
+WENT_AHEAD = "Okay, it's going ahead."
+SAID_NO = "Okay, it won't."
+NOT_HEARD = "I didn't hear a yes, so it won't."
+TOO_LATE = "Claude Code has already moved on, so it wasn't done."
+
 STARTED = "Okay, Claude Code is looking into it. I'll tell you when it's done."
 CONTINUED = "Okay, I've passed that on to Claude Code. I'll tell you when it answers."
 # Sent to the local model with the reply, never spoken
@@ -457,11 +466,21 @@ class ClaudeCode(Plugin):
             raise JobError(str(err)) from None
         done: dict[str, Any] | None = None
         try:
-            async with asyncio.timeout(TURN_MINUTES * 60):
+            approvals = await self.ctx.switched_on(APPROVALS)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + TURN_MINUTES * 60
+            async with asyncio.timeout_at(deadline) as cap:
                 async for event in self.runner.turn(dated(prompt, datetime.now()), project, resume, fork=fork,
-                                                    title=job["request"]):
+                                                    title=job["request"], branch=f"job-{job_id}", approvals=approvals):
                     if event.get("event") == "done":
                         done = event
+                    elif event.get("event") == "ask":
+                        # Waiting for you doesn't count as the turn's time
+                        cap.reschedule(None)
+                        began = loop.time()
+                        await self.ask(job_id, str(event.get("id")), str(event.get("question")))
+                        deadline += loop.time() - began
+                        cap.reschedule(deadline)
                     elif event.get("event") == "error":
                         raise JobError(f"Claude Code couldn't answer: {event.get('message')}")
         except RunnerUnavailable as err:
@@ -474,6 +493,8 @@ class ClaudeCode(Plugin):
             self.sessions.save(job_id, done["session"])
         say, full = split_say(done["text"])
         full, memory = split_memory(full)
+        if isinstance(done.get("changes"), dict):
+            full += session_notes.review(done["changes"])
         try:
             # Kept fully redacted, as notes and the thread's history are
             (sent, said, kept), _ = gw.redact_parts(job["request"], say, full)
@@ -495,6 +516,36 @@ class ClaudeCode(Plugin):
                              "resumed": resume is not None, "seconds": done.get("seconds"),
                              "cost_usd": done.get("cost_usd"), "turns": done.get("turns")})
         return Outcome(full, say, sent=sent, reply=f"SAY: {said}\n\n{kept}")
+
+    async def ask(self, job_id: int, question_id: str, question: str) -> None:
+        """Ask a turn's question aloud on the satellite last spoken to, and send the runner the answer. No
+        satellite, or no yes or no heard, is no answer, and what was asked isn't done. The question is
+        never logged: it has the command in it."""
+        answered: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        async def then(answer: bool | None) -> str:
+            try:
+                waiting = await self.runner.answer(question_id, answer)
+            except RunnerUnavailable as err:
+                self.log.warning("couldn't send job %d's answer: %s", job_id, err,
+                                 extra={"event": "runner_unavailable", "reason": str(err)})
+                waiting = False
+            finally:
+                if not answered.done():
+                    answered.set_result(None)
+            self.log.info("job %d asked for a yes: %s", job_id, {True: "yes", False: "no", None: "no answer"}[answer],
+                          extra={"event": "claude_code_approval", "job": job_id,
+                                 "answer": {True: "yes", False: "no", None: None}[answer]})
+            if answer is None:
+                return NOT_HEARD
+            if not answer:
+                return SAID_NO
+            return WENT_AHEAD if waiting else TOO_LATE
+
+        if self.ctx.confirm(question, then):
+            await answered
+        else:
+            await then(None)
 
     def briefed(self, job: Job, request: str, gw: PrivacyGateway) -> str:
         """The first turn of a session, with what the notes say about its project before it: state.md,

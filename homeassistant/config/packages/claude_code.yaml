@@ -2,12 +2,20 @@
 # claude.yaml's script.claude_voice. Expose hand_to_claude_code to Assist (Settings → Voice
 # assistants → Expose), so the local model can hand requests over.
 
+input_boolean:
+  # While it's on, every edit and command of a session that changes things needs a spoken yes; while it's
+  # off, only root's and sudo's on other machines do. Don't expose it to Assist: the local model could
+  # turn it off
+  claude_code_approvals:
+    name: Claude Code approvals
+    icon: mdi:shield-check
+
 script:
   hand_to_claude_code:
     alias: Hand to Claude Code
     description: >-
       Hands the request to Claude Code, which reads the household's code, configs and machines. Use
-      it for real digging: why something happens, debugging, or planning work on a project. Its
+      it for real digging: why something happens, debugging, or planning or changing a project's code. Its
       answer is spoken when it's done, so say only what this returns. Not for quick answers
       (ask_claude) or devices.
     icon: mdi:console

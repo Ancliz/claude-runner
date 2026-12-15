@@ -29,8 +29,7 @@ projects:
 # model: claude-opus-5-5
 
 # What a session may use without asking, in Claude Code's permission syntax. Anything else is refused
-# (there's no one to ask yet). Edit, Write and NotebookEdit can't be allowed until sessions work in
-# their own worktree
+# while a session is only reading. Edit, Write and NotebookEdit can't be allowed here: see changes
 allowed_tools:
   - Read
   - Grep
@@ -51,6 +50,18 @@ allowed_tools:
 disallowed_tools:
   - Bash(curl *homeassistant.lan*)
   - WebFetch(domain:homeassistant.lan)
+
+# Machines no session may reach over ssh, by their name or the one ssh's config gives them
+blocked_hosts:
+  - homeassistant.lan
+
+# The projects whose sessions may change things, each session in a git worktree of its own, on a branch
+# for you to review. Needs bubblewrap and socat for the sandbox. Leave it out and every session only reads
+# changes: [render-box]
+# Where the worktrees go
+# worktrees: ~/.local/share/claude-runner/worktrees
+# What commands in a worktree may reach on the network: nothing, unless it's here
+# domains: [pypi.org, files.pythonhosted.org]
 
 # Which of Claude Code's settings files apply: user (~/.claude), project and local. Allow rules in
 # them add to allowed_tools

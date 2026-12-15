@@ -16,11 +16,44 @@ Two parts, in one repo:
 
 ## What it may do
 
-For now (step 22a), a session only reads. It can't change files: Edit, Write and NotebookEdit are
-refused whatever the config says, until sessions work in their own git worktree (step 23). What else
-it may run is `allowed_tools` in the config, in Claude Code's permission syntax; anything not
-allowed is refused, since there's no one at the keyboard to ask. Each turn has a time cap (`minutes`)
-and, with an API key, a budget (`budget_usd`).
+A session starts out only reading, in your own folders. What it may run is `allowed_tools` in the
+config, in Claude Code's permission syntax, and the commands Claude Code always allows because they
+only read (`ls`, `cat`, `git log`); anything else is refused, since there's no one at the keyboard.
+Each turn has a time cap (`minutes`) and, with an API key, a budget (`budget_usd`).
+
+### Changing things
+
+In a project listed under `changes` in the config, a session that finds something has to change is
+given a git worktree of its own, on a new branch, `claude/job-<n>`, made from your last commit. It
+carries on there, edits files, runs commands and commits to that branch, and its later turns go
+back to it. Your checkout and your branches are left alone. The answer ends with what changed and the
+commands to look at it, merge it and tidy up. Worktrees stay, under `worktrees`, until you remove them.
+
+| | |
+| --- | --- |
+| Runs freely | Edits and commands in the worktree, the commands in Claude Code's sandbox. ssh, scp and rsync to another machine, with a login that isn't root |
+| Needs a spoken yes | ssh, scp or rsync with a root login (`ssh -G` says which it would be, without connecting), and remote commands with `sudo`, whether or not the project is under `changes`. It's asked on the satellite you last spoke to, with the machine, the command and what Claude Code says it's for. No answer, or no satellite, is a no |
+| Always refused | Pushing, switching branch or changing any other one, changing files outside the worktree, editing `.git`, `.claude` or `.mcp.json`, reaching this machine or `blocked_hosts` over ssh, and reading `~/.config/claude-runner` |
+
+With `input_boolean.claude_code_approvals` on in Home Assistant, every edit and command in a worktree
+needs a yes too. It's read at the start of each turn, and counts as on if it can't be read. Don't
+expose it to Assist, or the local model could turn it off.
+
+How far to trust it:
+
+- **The sandbox is a wall.** Commands can write only to the worktree and the repo's git data (not its
+  hooks or config), can't read your SSH keys, and reach no network but `domains`. It needs
+  `bubblewrap` and `socat`; without them nothing can be changed.
+- **Reading commands is a rule.** A script the session writes could still move another of the repo's
+  branches, since a worktree shares the repo's git data; `git reflog` would show it. Nothing recognises
+  spending money: the session is only told not to.
+- **ssh runs outside the sandbox,** so it has to be one plain command, with only options that can't
+  run or write anything here. What a login other than root does on the other machine isn't checked.
+- Commits in a worktree aren't signed, since the sandbox hides the key.
+
+A session that's only reading can use ssh without root only if `allowed_tools` has it.
+
+### The memory and secrets
 
 With `CLAUDE_RUNNER_MEMORY_TOKEN` in its environment, each session also has the household's memory:
 the dispatcher's MCP server (`memory_url`, `http://127.0.0.1:11437/mcp` by default), with its five
@@ -30,7 +63,8 @@ last three write to the notes, fully redacted and uncommitted for review (see th
 The runner takes `CLAUDE_RUNNER_TOKEN`, the memory's token, `ANTHROPIC_API_KEY` and Home Assistant's tokens out of its
 environment before Claude Code starts, so a session has none of them, and Claude Code signs in as you
 (on the subscription) rather than billing the API key. Keep Home Assistant's host in `disallowed_tools`. On this
-machine that's a rule, not a wall: a container would make it one.
+machine that's a rule, not a wall: a container would make it one. Put it in `blocked_hosts` too, so no
+session reaches it over ssh.
 
 ## Privacy
 
@@ -197,6 +231,11 @@ The runner logs to the console (the journal, under systemd), or wherever its `lo
 | `turn_finished` | info | `project`, `seconds`, `cost_usd`, `turns`, `tools`, `stop` |
 | `turn_failed` | warning | `project`, `seconds`, `reason` (`timeout`, the SDK's error, or how Claude Code stopped) |
 | `unauthorised` | warning | `path`: a request without the right token |
+| `worktree_made` | info | `project`: a session started changing things, so its turn logs a second start and finish |
+| `worktree_failed` | warning | `project`, `reason` |
+| `worktrees_unreadable` | warning | `reason`: which sessions have worktrees is lost, so they're back to reading |
+| `call_refused` | info | `project`, `tool`: the rules refused a tool call; never what it was |
+| `approval` | info | `project`, `answer` (`yes`, `no`, or null), `seconds` waited |
 | `title_failed` | warning | `reason`: a session it started couldn't be titled |
 | `commits_read` | info | `commits`: commits read for `/commits` |
 | `git_failed` | warning | `reason`: git couldn't run, or took too long in a repo |
@@ -211,6 +250,7 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | --- | --- | --- |
 | `claude_code_queued` | info | `job`, `project`, `follow_up`, `in_session` |
 | `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
+| `claude_code_approval` | info | `job`, `answer` (`yes`, `no`, or null for neither, or no satellite) |
 | `session_opened` | info | `project`, `carried_on`: it carried on a recent request's thread; for one picked up from elsewhere, `picked_up`, `forked` and `matched` (picked by what it was about) |
 | `session_focused`, `session_unfocused` | info | `why`: `named`, `focused`, `opened`; `asked`, `quiet`, `another project` |
 | `session_closed` | info | `project`, `why` (`asked`, `idle`, `replaced`), `minutes` |
@@ -234,4 +274,6 @@ dispatcher's Grafana dashboard has a Claude Code row built from these.
 ```
 
 The plugin's tests run a real dispatcher with the dispatcher's own test helpers, from the sibling
-folder, against a real runner with a fake Claude Code.
+folder, against a real runner with a fake Claude Code. `tests/test_sandbox.py` runs the real Claude Code,
+with its hooks and sandbox, against a fake API on this machine, so nothing is sent or billed. It needs
+`bubblewrap` and `socat`, and is the one to watch when updating the SDK.

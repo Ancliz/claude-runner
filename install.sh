@@ -49,6 +49,9 @@ if ! grep -q '^CLAUDE_RUNNER_MEMORY_TOKEN=' "$CONFIG/env"; then
 fi
 chmod 600 "$CONFIG/env"
 
+command -v bwrap >/dev/null && command -v socat >/dev/null ||
+    echo "Sessions can't change anything (changes: in the config) without bubblewrap and socat: install them for the sandbox."
+
 echo "== Service"
 mkdir -p "$UNITS"
 install -m 644 systemd/claude-runner.service "$UNITS/claude-runner.service"

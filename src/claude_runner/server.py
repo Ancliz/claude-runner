@@ -11,10 +11,15 @@ token as a bearer token, apart from /health and /metrics, which say nothing priv
                    time) those committed since (see commits.commits)
     POST /turns    {"prompt": ..., "project": ... or null, "resume": session id or null,
                     "schema": a JSON Schema for a structured answer, or null,
-                    "fork": true to branch the resumed session, "title": a title for a new one}
+                    "fork": true to branch the resumed session, "title": a title for a new one,
+                    "branch": a name, like job-12, for the branch claude/job-12 if the session starts
+                    changing things, which it can't without, "approvals": true to have every edit and
+                    command there asked about}
                    A session resumed without a project runs in the folder it ran in.
                    streams one JSON line per event (see runner.Runner.turn), ending with "done" or
-                   {"event": "error", "message": ...}. Closing the connection stops the turn."""
+                   {"event": "error", "message": ...}. Closing the connection stops the turn.
+    POST /approvals/{id}  {"answer": true, false or null}: the spoken answer to an "ask" event's
+                   question; 404 if it isn't waiting any more"""
 
 import hmac, json, logging
 from datetime import datetime
@@ -26,6 +31,7 @@ from claude_runner import VERSION
 from claude_runner.commits import commits as read_commits
 from claude_runner.config import ConfigError
 from claude_runner.runner import Runner, RunnerError
+from claude_runner.worktrees import NAME
 
 log = logging.getLogger("claude_runner")
 
@@ -108,6 +114,11 @@ async def turns(request: web.Request) -> web.StreamResponse:
     fork, title = body.get("fork") is True, body.get("title")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     if title is not None and not isinstance(title, str):
         return web.json_response({"error": "title must be text or null"}, status=400)
+    branch, approvals = body.get("branch"), body.get("approvals", False)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if branch is not None and not (isinstance(branch, str) and NAME.fullmatch(branch)):
+        return web.json_response({"error": "branch must be a name like job-12, or null"}, status=400)
+    if not isinstance(approvals, bool):
+        return web.json_response({"error": "approvals must be true or false"}, status=400)
     runner = request.app[RUNNER]
     try:
         runner.where(project, resume)  # pyright: ignore[reportUnknownArgumentType]
@@ -116,12 +127,25 @@ async def turns(request: web.Request) -> web.StreamResponse:
     response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
     await response.prepare(request)
     try:
-        async for event in runner.turn(prompt, project, resume, schema, fork, title):  # pyright: ignore[reportUnknownArgumentType]
+        async for event in runner.turn(prompt, project, resume, schema, fork, title, branch, approvals):  # pyright: ignore[reportUnknownArgumentType]
             await response.write(line(event))
     except (RunnerError, ConfigError) as err:
         await response.write(line({"event": "error", "message": str(err)}))
     await response.write_eof()
     return response
+
+
+async def approvals(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"error": "the body must be JSON"}, status=400)
+    answer = body.get("answer", "") if isinstance(body, dict) else ""  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    if answer is not None and not isinstance(answer, bool):
+        return web.json_response({"error": "answer must be true, false or null"}, status=400)
+    if not request.app[RUNNER].answer(request.match_info["id"], answer):
+        return web.json_response({"error": "that question isn't waiting for an answer"}, status=404)
+    return web.json_response({"ok": True})
 
 
 def make_app(runner: Runner) -> web.Application:
@@ -133,4 +157,5 @@ def make_app(runner: Runner) -> web.Application:
     app.router.add_get("/sessions", sessions)
     app.router.add_get("/commits", commits)
     app.router.add_post("/turns", turns)
+    app.router.add_post("/approvals/{id}", approvals)
     return app

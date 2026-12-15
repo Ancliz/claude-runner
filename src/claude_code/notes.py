@@ -6,7 +6,7 @@ redacted and left uncommitted for review. The next session in the project starts
 old transcript: state.md, the latest note's open threads and next step, and the decisions that match
 the first question."""
 
-import re
+import re, shlex
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -164,3 +164,20 @@ def background(project: str, state: str, latest: tuple[str, str] | None, hits: l
     if recalled:
         parts.append(recalled_section(recalled))
     return "\n\n===\n\n".join(parts) if parts else None
+
+
+def review(changes: dict[str, Any]) -> str:
+    """What a session has changed, and how to look at it, keep it and tidy up, for the end of its answer."""
+    repo, path, branch = (shlex.quote(str(changes.get(k))) for k in ("repo", "path", "branch"))
+    subjects: list[Any] = changes.get("commits") or []
+    commits = [f"- {subject}" for subject in subjects]
+    files = changes.get("files")
+    loose = " Some of it isn't committed." if changes.get("uncommitted") else ""
+    return "\n".join([
+        f"\n\n**Changes to review:** {files} file{'' if files == 1 else 's'} on the branch `{changes.get('branch')}`.{loose}",
+        *(["", *commits] if commits else []), "",
+        "```sh",
+        f"git -C {path} diff {changes.get('base')}  # look at it",
+        f"git -C {repo} merge {branch}  # keep it",
+        f"git -C {repo} worktree remove {path} && git -C {repo} branch -d {branch}  # then tidy up",
+        "```"])

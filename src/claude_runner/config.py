@@ -10,7 +10,7 @@ import yaml
 
 # Read-only tools, the default for an errand
 READ_ONLY = ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
-# Never offered, whatever the config says, until sessions work in their own worktree (step 23)
+# Offered only to a session in its own worktree, whatever the config says (see guard.py)
 EDITING = ["Edit", "Write", "NotebookEdit"]
 # Taken out of the runner's environment before Claude Code starts, so a session can't use them
 # ANTHROPIC_API_KEY so Claude Code signs in as you, on the subscription, rather than billing the key
@@ -23,6 +23,12 @@ MEMORY_TOOLS = ["mcp__memory__search_memory", "mcp__memory__read_memory", "mcp__
                 "mcp__memory__link_memory", "mcp__memory__propose_decision"]
 
 
+# Where the worktrees sessions make changes in go
+WORKTREES = "~/.local/share/claude-runner/worktrees"
+# The runner's own folder, with the tokens a session must not read: one could answer its own questions
+PRIVATE = "~/.config/claude-runner"
+
+
 class ConfigError(ValueError):
     """The config can't be used; the message says where."""
 
@@ -32,7 +38,9 @@ class Config:
     """`projects` maps a notes project to its folders, absolute: a session starts in the first, and
     may read the rest. `default` is the folders for a request in no project, empty to refuse one.
     `external` is where sessions started elsewhere (the CLI, an editor) may be continued from, on top
-    of the project and default folders."""
+    of the project and default folders. `changes` are the projects whose sessions may change things, each
+    in its own worktree under `worktrees`, where its commands reach only `domains` on the network.
+    `blocked_hosts` are machines no session may reach over ssh."""
     token: str
     projects: dict[str, list[str]]
     default: list[str] = field(default_factory=list[str])
@@ -52,6 +60,10 @@ class Config:
     # folders under them to leave out, such as other people's software
     repos: list[str] = field(default_factory=list[str])
     repos_exclude: list[str] = field(default_factory=list[str])
+    changes: list[str] = field(default_factory=list[str])
+    worktrees: str = field(default_factory=lambda: os.path.expanduser(WORKTREES))
+    domains: list[str] = field(default_factory=list[str])
+    blocked_hosts: list[str] = field(default_factory=list[str])
     memory_token: str = ""  # CLAUDE_RUNNER_MEMORY_TOKEN, the dispatcher's DISPATCH_MCP_TOKEN; "" for no memory
 
     def allows(self, cwd: str | None) -> bool:
@@ -116,7 +128,8 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         raise ConfigError("the config must be a mapping")
     raw = cast(dict[str, Any], raw)
     known = {"listen", "projects", "default", "model", "allowed_tools", "disallowed_tools", "setting_sources",
-             "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url", "repos", "repos_exclude"}
+             "minutes", "budget_usd", "concurrency", "drop_env", "external", "memory_url", "repos", "repos_exclude",
+             "changes", "worktrees", "domains", "blocked_hosts"}
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
@@ -136,7 +149,7 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
     allowed = strings(raw.get("allowed_tools", READ_ONLY), "allowed_tools")
     editing = [tool for tool in allowed if tool.split("(")[0] in EDITING]
     if editing:
-        raise ConfigError(f"allowed_tools: {', '.join(editing)} can't be allowed until sessions work in a worktree")
+        raise ConfigError(f"allowed_tools: {', '.join(editing)} can't be allowed here: list the project under changes")
     try:
         minutes = float(raw.get("minutes", 20))
         budget = raw.get("budget_usd")
@@ -153,6 +166,13 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
     memory_url = raw.get("memory_url", MEMORY_URL)
     if not isinstance(memory_url, str) or not memory_url.startswith(("http://", "https://")):
         raise ConfigError("memory_url must be the dispatcher's memory server, like http://127.0.0.1:11437/mcp")
+    changes = strings(raw.get("changes"), "changes")
+    missing = [p for p in changes if p not in projects]
+    if missing:
+        raise ConfigError(f"changes: {', '.join(missing)} isn't one of the projects")
+    worktrees = raw.get("worktrees", WORKTREES)
+    if not isinstance(worktrees, str) or not os.path.isabs(os.path.expanduser(worktrees)):
+        raise ConfigError("worktrees must be an absolute path")
     return Config(
         token=token,
         projects=projects,
@@ -161,7 +181,7 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         port=port,
         model=model,
         allowed_tools=allowed,
-        disallowed_tools=sorted(set(strings(raw.get("disallowed_tools"), "disallowed_tools")) | set(EDITING)),
+        disallowed_tools=sorted(set(strings(raw.get("disallowed_tools"), "disallowed_tools"))),
         setting_sources=strings(raw.get("setting_sources", ["user", "project", "local"]), "setting_sources"),
         minutes=minutes,
         budget_usd=budget,
@@ -170,6 +190,10 @@ def parse(raw: Any, token: str, memory_token: str = "") -> Config:
         external=folders(raw.get("external"), "external"),
         memory_url=memory_url,
         memory_token=memory_token,
+        changes=changes,
+        worktrees=os.path.normpath(os.path.expanduser(worktrees)),
+        domains=strings(raw.get("domains"), "domains"),
+        blocked_hosts=strings(raw.get("blocked_hosts"), "blocked_hosts"),
         repos=folders(raw.get("repos"), "repos"),
         repos_exclude=[os.path.normpath(os.path.expanduser(p)) for p in strings(raw.get("repos_exclude"), "repos_exclude")]
     )

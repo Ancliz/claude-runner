@@ -87,14 +87,28 @@ class RunnerClient:
             return []
         return [cast(dict[str, Any], c) for c in cast(list[Any], found) if isinstance(c, dict)]
 
+    async def answer(self, question: str, answer: bool | None) -> bool:
+        """Send the spoken answer to a turn's question. False if it wasn't waiting any more. Raises
+        RunnerUnavailable."""
+        try:
+            async with asyncio.timeout(5):
+                async with self.http().post(f"{self.url}/approvals/{question}", json={"answer": answer}) as response:
+                    if response.status not in (200, 404):
+                        raise RunnerUnavailable(f"the runner answered {response.status}")
+                    return response.status == 200
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise RunnerUnavailable(f"the runner can't be reached ({type(err).__name__})") from None
+
     async def turn(self, prompt: str, project: str | None, resume: str | None,
                    schema: dict[str, Any] | None = None, fork: bool = False,
-                   title: str | None = None) -> AsyncIterator[dict[str, Any]]:
+                   title: str | None = None, branch: str | None = None,
+                   approvals: bool = False) -> AsyncIterator[dict[str, Any]]:
         """The turn's events, as the runner sends them. Raises RunnerUnavailable."""
         try:
             async with self.http().post(f"{self.url}/turns",
                                         json={"prompt": prompt, "project": project, "resume": resume,
-                                              "schema": schema, "fork": fork, "title": title}) as response:
+                                              "schema": schema, "fork": fork, "title": title,
+                                              "branch": branch, "approvals": approvals}) as response:
                 if response.status != 200:
                     try:
                         reason = (await response.json()).get("error")

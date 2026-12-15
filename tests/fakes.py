@@ -7,6 +7,8 @@ import time
 
 from claude_agent_sdk import AssistantMessage, ResultMessage, SDKSessionInfo, TextBlock, ToolUseBlock
 
+from mcp.types import CallToolRequestParams
+
 from claude_runner.config import Config
 
 TOKEN = "runner-token"
@@ -17,7 +19,7 @@ def config(tmp_path, **changes: Any) -> Config:
     (tmp_path / "shared").mkdir(exist_ok=True)
     fields: dict[str, Any] = {"token": TOKEN,
                               "projects": {"render-box": [str(tmp_path / "render-box"), str(tmp_path / "shared")]},
-                              "minutes": 1}
+                              "minutes": 1, "worktrees": str(tmp_path / "worktrees")}
     return Config(**{**fields, **changes})
 
 
@@ -49,10 +51,27 @@ class FakeClient:
         self.prompts.append(prompt)
 
     async def receive_response(self):
+        message: Any
         for message in self.messages:
+            if callable(message):  # a step: what Claude Code does between messages, such as a tool call
+                step: Any = message
+                await step(self)
+                continue
             yield message
         if self.hang:
             await asyncio.Event().wait()
+
+    async def call(self, name: str, given: dict[str, Any]) -> dict[str, Any]:
+        """Make a tool call as Claude Code would, through the PreToolUse hook; returns its output."""
+        hook = self.options.hooks["PreToolUse"][0].hooks[0]
+        out = await hook({"tool_name": name, "tool_input": given, "cwd": self.options.cwd}, "1", {})
+        return out.get("hookSpecificOutput", {})
+
+    async def start_changes(self) -> Any:
+        """Call the runner's own start_changes tool."""
+        server = self.options.mcp_servers["changes"]["instance"]
+        return await server.get_request_handler("tools/call").handler(
+            None, CallToolRequestParams(name="start_changes", arguments={}))
 
     async def interrupt(self) -> None:
         self.steps.append("interrupt")
