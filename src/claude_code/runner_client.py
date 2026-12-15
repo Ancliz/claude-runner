@@ -55,8 +55,8 @@ class RunnerClient:
         self.known = (time.monotonic(), projects, default)
         return projects, default
 
-    async def health(self) -> int:
-        """How many turns the runner has running, once it has taken the token too. Raises RunnerUnavailable."""
+    async def health(self) -> tuple[str, int]:
+        """The runner's version and how many turns it has running, once it has taken the token too. Raises RunnerUnavailable."""
         try:
             async with asyncio.timeout(3):
                 async with self.http().get(f"{self.url}/health") as response:
@@ -67,8 +67,9 @@ class RunnerClient:
                                                 else f"the runner answered {response.status}")
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise RunnerUnavailable(f"the runner can't be reached ({type(err).__name__})") from None
-        running: Any = cast(dict[str, Any], body).get("running") if isinstance(body, dict) else None
-        return running if isinstance(running, int) else 0
+        said = cast(dict[str, Any], body) if isinstance(body, dict) else {}
+        running = said.get("running")
+        return str(said.get("version") or ""), running if isinstance(running, int) else 0
 
     async def sessions(self, limit: int = 10) -> list[dict[str, Any]]:
         """The most recent Claude Code sessions the runner may continue, newest first, wherever they were

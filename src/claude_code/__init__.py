@@ -43,6 +43,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+# First, so a dispatcher that's too old is said to be, rather than failing one of the imports below
+from claude_code import needs
+
+needs.check_dispatcher()
+
 from dispatcher.claude.answer import split_memory, split_say
 from dispatcher.claude.prompt import dated
 from dispatcher.jobs import Conflict, Job, JobError, NotFound
@@ -182,6 +187,7 @@ class ClaudeCode(Plugin):
         ctx.index.add_source("commits", self.commits.items, self.commits.signature)
         self.syncing = asyncio.Lock()
         self.syncer: asyncio.Task[None] | None = None
+        self.old_runner: str | None = None  # the runner's version, if it's been said to be too old
 
     @property
     def session(self) -> Session | None:
@@ -227,8 +233,21 @@ class ClaudeCode(Plugin):
 
     async def keep_syncing(self) -> None:
         while True:
+            await self.check_runner()
             await self.sync_commits()
             await asyncio.sleep(SYNC_MINUTES * 60)
+
+    async def check_runner(self) -> None:
+        """Warn, once, if the runner is older than the plugin works with."""
+        try:
+            version, _ = await self.runner.health()
+        except RunnerUnavailable:
+            return  # the sync that follows says so
+        old = version if needs.old_runner(version) else None
+        if old is not None and old != self.old_runner:
+            self.log.warning("the runner is %s, and claude_code needs %s or later: restart it", old or "too old to say",
+                             needs.RUNNER, extra={"event": "runner_outdated", "version": old, "needs": needs.RUNNER})
+        self.old_runner = old
 
     async def sync_commits(self) -> None:
         """Get what's been committed since the last sync from the runner, keep it redacted, and build
@@ -574,7 +593,7 @@ class ClaudeCode(Plugin):
 
     async def how_it_is(self, body: dict[str, Any]) -> Reply:
         try:
-            running = await self.runner.health()
+            version, running = await self.runner.health()
         except RunnerUnavailable as err:
             self.log.warning("Claude Code can't be reached: %s", err,
                              extra={"event": "runner_unavailable", "reason": str(err)})
@@ -583,7 +602,8 @@ class ClaudeCode(Plugin):
         doing = "idle" if not running else "working" if running == 1 else f"working on {running} things"
         count = len(self.open_now)
         sessions = f" {count} session{' is' if count == 1 else 's are'} open." if count else ""
-        return f"Claude Code is up and {doing}.{sessions}"
+        old = " Its runner is out of date, so some things won't work until it's updated." if needs.old_runner(version) else ""
+        return f"Claude Code is up and {doing}.{sessions}{old}"
 
     async def settings(self, body: dict[str, Any]) -> Reply:
         """Change the session's model or effort, from its next turn, or say what they are."""

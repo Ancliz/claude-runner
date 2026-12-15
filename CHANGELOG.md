@@ -6,6 +6,8 @@
 
 - "Is Claude Code reachable?" says whether the runner answers and what it's doing. `GET /health` has how many
   turns are running.
+- The plugin checks versions. With a dispatcher older than 0.5.0 it's left out and says why, and it warns about one
+  newer than it's been tested with, or a runner older than 0.2.0.
 
 ## 0.2.0 - 2026-12-15
 

@@ -66,6 +66,16 @@ environment before Claude Code starts, so a session has none of them, and Claude
 machine that's a rule, not a wall: a container would make it one. Put it in `blocked_hosts` too, so no
 session reaches it over ssh.
 
+## Works with
+
+| | Version | Without it |
+| --- | --- | --- |
+| [dispatcher](../dispatcher) | 0.5.x | `claude_runner` runs alone, but `claude_code` is the dispatcher's plugin and uses its modules, so it needs one. With an older one it's left out, and says why in the dispatcher's log. With 0.6 or later it loads, with a warning, since it hasn't been tested |
+
+The plugin also needs a runner from 0.2.0. They're in one repo but restarted separately, so after an update run
+`./install.sh --dispatcher`, which does both. The versions are in `src/claude_code/needs.py`, and a test fails
+when the dispatcher beside this repo is outside them.
+
 ## Privacy
 
 Claude Code works with the real names, which is the point of it. So what's sent goes through the
@@ -294,6 +304,8 @@ The plugin logs in the dispatcher's own logs, as `dispatcher.plugins.claude_code
 | --- | --- | --- |
 | `claude_code_queued` | info | `job`, `project`, `follow_up`, `in_session` |
 | `claude_code_answered` | info | `job`, `project`, `resumed`, `seconds`, `cost_usd`, `turns` |
+| `untested_version` | warning | `version`, `tested_before`: the dispatcher is newer than the plugin has been tested with |
+| `runner_outdated` | warning | `version`, `needs`: the runner is older than the plugin works with |
 | `claude_code_cost` | info | `job`, `percent` (of a limit, its next turn), `stale`, `tokens`, `answer` (`fresh`, `carry_on`, or null for neither, so it wasn't sent) |
 | `session_handed_over` | info | `project`, `noted`: false if it starts from the transcript, since the note failed |
 | `session_settings` | info | `model`, `effort` |

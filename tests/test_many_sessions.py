@@ -384,3 +384,19 @@ def test_whether_claude_code_can_be_reached(tmp_path, runner_port):
         "Claude Code is up and idle.", "Claude Code is up and working. 1 session is open.",
         "Claude Code can't be reached: the runner doesn't take the dispatcher's token.",
         "Claude Code can't be reached: its runner isn't answering."]
+
+
+def test_an_out_of_date_runner_is_warned_about_once(tmp_path, runner_port, monkeypatch, caplog):
+    async def steps(d, fake):
+        p = plugin_of(d)
+        await p.check_runner()
+        fine = [r for r in caplog.records if getattr(r, "event", "") == "runner_outdated"]
+        monkeypatch.setattr("claude_runner.server.VERSION", "0.1.3")
+        await p.check_runner()
+        await p.check_runner()
+        return fine, await say(d, action="claude_code_status")
+
+    fine, said = go(tmp_path, runner_port, steps)
+    assert fine == [] and said == ("Claude Code is up and idle. Its runner is out of date, so some things won't work until "
+                                   "it's updated.")
+    assert [getattr(r, "version") for r in caplog.records if getattr(r, "event", "") == "runner_outdated"] == ["0.1.3"]
