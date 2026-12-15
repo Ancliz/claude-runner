@@ -1,7 +1,7 @@
 """The runner's HTTP API, for the dispatcher's claude_code plugin. Every request carries the shared
 token as a bearer token, apart from /health and /metrics, which say nothing private.
 
-    GET  /health   {"ok": true, "version": ...}
+    GET  /health   {"ok": true, "version": ..., "running": how many turns are running}
     GET  /metrics  the runner's state for Prometheus: its version, slots, turns running and projects.
                    What happened over time (turns, how long they took, what they cost) is in the logs
     GET  /projects {"projects": [...], "default": bool}: the projects that have folders
@@ -55,7 +55,7 @@ async def token_required(request: web.Request, handler: Any) -> web.StreamRespon
 
 
 async def health(request: web.Request) -> web.Response:
-    return web.json_response({"ok": True, "version": VERSION})
+    return web.json_response({"ok": True, "version": VERSION, "running": request.app[RUNNER].running})
 
 
 async def projects(request: web.Request) -> web.Response:

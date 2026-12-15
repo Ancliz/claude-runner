@@ -55,6 +55,13 @@ intents:
     data:
       - sentences:
           - "(carry on|go ahead|continue) anyway"
+  ClaudeCodeStatus:
+    data:
+      - sentences:
+          - "is <claude> code [still] (reachable|up [and running]|online|offline|down|available|working|busy|idle|running|doing anything)"
+          - "what is <claude> code doing"
+          - "what's <claude> code (doing|up to|working on)"
+          - "can you (reach|ping) <claude> code"
   ClaudeCodeStop:
     data:
       - sentences:

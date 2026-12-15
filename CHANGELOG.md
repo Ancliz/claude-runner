@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- "Is Claude Code reachable?" says whether the runner answers and what it's doing. `GET /health` has how many
+  turns are running.
+
 ## 0.2.0 - 2026-12-15
 
 Several Claude Code sessions by voice, each with its own model and effort, with warnings before one uses a

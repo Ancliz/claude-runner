@@ -21,6 +21,7 @@ runner) and CLAUDE_RUNNER_TOKEN (the runner's token) set. It adds:
     claude_code_fresh      starts the session over from a handoff note, and goes ahead with a request that
                            was waiting for a yes
     claude_code_anyway     goes ahead with that request in the session as it is
+    claude_code_status     says whether Claude Code can be reached, and whether it's working
     claude_code_stop       stops what it's working on
     claude_code_manage     {"do": ..., ...}: the local model's way to most of these (see manage)
     claude_code_leave      takes the focus off the session, which carries on ("leave the session")
@@ -571,6 +572,19 @@ class ClaudeCode(Plugin):
         count = len(self.open_now)
         return f"{count} session{'' if count == 1 else 's'} open: {self.listed()}.{on}"
 
+    async def how_it_is(self, body: dict[str, Any]) -> Reply:
+        try:
+            running = await self.runner.health()
+        except RunnerUnavailable as err:
+            self.log.warning("Claude Code can't be reached: %s", err,
+                             extra={"event": "runner_unavailable", "reason": str(err)})
+            why = "the runner doesn't take the dispatcher's token" if "token" in str(err) else "its runner isn't answering"
+            return f"Claude Code can't be reached: {why}."
+        doing = "idle" if not running else "working" if running == 1 else f"working on {running} things"
+        count = len(self.open_now)
+        sessions = f" {count} session{' is' if count == 1 else 's are'} open." if count else ""
+        return f"Claude Code is up and {doing}.{sessions}"
+
     async def settings(self, body: dict[str, Any]) -> Reply:
         """Change the session's model or effort, from its next turn, or say what they are."""
         session = self.session
@@ -1070,6 +1084,7 @@ def setup(ctx: Context) -> Plugin:
     ctx.add_action("claude_code_usage", plugin.usage)
     ctx.add_action("claude_code_fresh", plugin.start_fresh)
     ctx.add_action("claude_code_anyway", plugin.anyway)
+    ctx.add_action("claude_code_status", plugin.how_it_is)
     ctx.add_action("claude_code_stop", plugin.stop_turn)
     ctx.add_action("claude_code_manage", plugin.manage)
     ctx.claim_questions(plugin.claim)

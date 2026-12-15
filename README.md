@@ -185,6 +185,7 @@ kept if the dispatcher restarts.
 | --- | --- |
 | "Start a new session on the render box", "… called noise" | Opens another, even on the same project. "Let's work on the render box with Claude Code" goes back to the one that's open |
 | "Switch to the garden session", "go back to the session about the disks" | Gives that one the focus, by its name, its project or what it's about. Naming its project in a question does too |
+| "Is Claude Code reachable?", "what's Claude Code doing?" | Whether the runner answers and takes the dispatcher's token, and whether it's working |
 | "What sessions are open?" | Lists them, and says which are working |
 | "Use high effort", "switch to Sonnet", "use Opus with low effort" | Sets this session's, from its next question: low, medium, high, extra high or max, and Fable, Opus, Sonnet or Haiku. New sessions start with the config's `model` and `effort` |
 | "What model is Claude Code using?" | Says them |

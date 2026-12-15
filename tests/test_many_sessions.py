@@ -14,7 +14,7 @@ from claude_code.session import Session, find
 from claude_runner.runner import Runner
 from claude_runner.server import make_app
 from dispatcher.voice.replies import LOCAL_ONLY
-from fakes import FakeClient, FakeUsage, config, result, saved, used
+from fakes import TOKEN, FakeClient, FakeUsage, config, result, saved, used
 from support import run_dispatcher, say, until
 from test_plugin import ANSWER, SUMMARY, finished, garden, notes, plugin_of, runner_port
 
@@ -350,3 +350,37 @@ def test_shares_in_words():
                                                                  "of your weekly limit")
     assert costs.line({"context": 900, "used": {"five_hour": None}}) == "\n\n*900 tokens in this session.*"
     assert json.dumps(costs.shares({}, "next")) == "{}"
+
+
+def test_whether_claude_code_can_be_reached(tmp_path, runner_port):
+    gate = asyncio.Event()
+
+    class Slow(Numbered):
+        async def receive_response(self):
+            await gate.wait()
+            async for message in super().receive_response():
+                yield message
+
+    async def steps(d, fake):
+        p = plugin_of(d)
+        out = [await say(d, action="claude_code_status")]
+        await say(d, action="claude_code_session", project="render-box")
+        await say(d, action="ask", request="why is it slow?")
+        await until(lambda: FakeClient.made)
+        out.append(await say(d, action="claude_code_status"))
+        gate.set()
+        await finished(d, d.jobs.latest()["id"])
+        good = p.runner
+        p.runner = claude_code.RunnerClient(good.url, "wrong")
+        out.append(await say(d, action="claude_code_status"))
+        await p.runner.close()
+        p.runner = claude_code.RunnerClient("http://127.0.0.1:9", TOKEN)
+        out.append(await say(d, action="claude_code_status"))
+        await p.runner.close()
+        p.runner = good
+        return out
+
+    assert go(tmp_path, runner_port, steps, Slow) == [
+        "Claude Code is up and idle.", "Claude Code is up and working. 1 session is open.",
+        "Claude Code can't be reached: the runner doesn't take the dispatcher's token.",
+        "Claude Code can't be reached: its runner isn't answering."]
